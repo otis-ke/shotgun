@@ -2,11 +2,15 @@
 // sign-in, status, market data, analysis, backtest, validation, execution + settlement, gates.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
-const PY = process.env.PYTHON || `${ROOT}.venv/Scripts/python.exe`
+// $PYTHON wins; else the project venv (Windows or Linux/macOS layout); else python on PATH.
+const PY = process.env.PYTHON
+  || [`${ROOT}.venv/Scripts/python.exe`, `${ROOT}.venv/bin/python`].find((p) => existsSync(p))
+  || (process.platform === 'win32' ? 'python' : 'python3')
 const PORT = 8790 + Math.floor(Math.random() * 100)
 let mock, api, CONFIG, testing, restUrl
 
