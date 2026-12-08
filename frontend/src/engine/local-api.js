@@ -4,7 +4,7 @@
 import { PerformanceMemory } from './ai.js'
 import { BotManager, Configs, DEFAULT_BOTS, MarketFeed, botStats, durationBars } from './bots.js'
 import { analyze } from './analysis.js'
-import { authorizeToken, DerivClient } from './deriv.js'
+import { DerivClient, listAccounts, otpUrl, PUBLIC_WS_URL, REST_URL } from './deriv.js'
 import { ExecutionEngine } from './execution.js'
 import { computeAll } from './indicators.js'
 import { JOBS } from './jobs.js'
@@ -18,17 +18,23 @@ export const CONFIG = {
   brand: env.VITE_BRAND_NAME || 'Otis Trade',
   tagline: env.VITE_BRAND_TAGLINE || 'Automated trading for Deriv accounts',
   supportEmail: env.VITE_SUPPORT_EMAIL || '',
-  appId: env.VITE_DERIV_APP_ID || '1089',
-  wsUrl: env.VITE_DERIV_WS_URL || 'wss://ws.derivws.com/websockets/v3',
-  oauthUrl: env.VITE_DERIV_OAUTH_URL || 'https://oauth.deriv.com/oauth2/authorize',
+  appId: env.VITE_DERIV_APP_ID || '',
+  restUrl: env.VITE_DERIV_REST_URL || REST_URL,
   signupUrl: 'https://deriv.com/signup/',
   affiliate: env.VITE_DERIV_AFFILIATE_TOKEN || '',
 }
 const REAL_CONFIRM = 'I ACCEPT REAL MONEY RISK'
-// Deriv's shared test app (1089) only redirects to Deriv's own page, so OAuth needs the owner's app id.
-// It can be set at build time (VITE_DERIV_APP_ID) or here in the browser without a rebuild.
-const APP_ID_KEY = 'ot:app_id', SHARED_APP_ID = '1089'
-export const appId = () => String(getItem(APP_ID_KEY) || CONFIG.appId)
+// Deriv's current API needs an app id from developers.deriv.com with every personal access token
+// (legacy app ids such as 1089 are refused). Set at build time (VITE_DERIV_APP_ID) or in the browser.
+// "Log in with Deriv" runs on the site owner's OAuth app registered at developers.deriv.com: set once at
+// build time (VITE_DERIV_APP_ID) or saved in the browser from the login screen.
+const OAUTH_APP_ID_KEY = 'ot:oauth_app_id'
+export const oauthAppId = () => String(getItem(OAUTH_APP_ID_KEY) || CONFIG.appId || '')
+const cleanAppId = (v) => {
+  const id = v == null || v === '' ? null : String(v).trim()
+  if (id && !/^[\w-]{1,64}$/.test(id)) fail(400, 'that does not look like a Deriv app id')
+  return id
+}
 const SESSION = 'ot:session'
 const now = () => Date.now() / 1000
 
@@ -63,7 +69,8 @@ class Runtime {
     const acct = sess.accounts.find((a) => a.loginid === sess.active_loginid) || sess.accounts[0]
     this.sess = sess
     this.store = new Store(sess.uid)
-    this.client = new DerivClient(CONFIG.wsUrl, appId(), acct.token)
+    const id = sess.app_id || oauthAppId()
+    this.client = new DerivClient(() => otpUrl(acct.token, id, acct.loginid, CONFIG.restUrl), { account: acct })
     this.feed = new MarketFeed(this.client)
     this.risk = new RiskManager(this.store)
     this.memory = new PerformanceMemory(this.store)
@@ -138,7 +145,11 @@ class Runtime {
 
 let runtime = null, starting = null
 
-const session = () => getItem(SESSION)
+const session = () => {   // a "Log in with Deriv" session ends when Deriv's access token expires (no refresh tokens)
+  const s = getItem(SESSION)
+  if (s?.expires_at && s.expires_at <= now()) { runtime?.stop(); runtime = null; starting = null; setItem(SESSION, null); return null }
+  return s
+}
 export function signOutLocal() { runtime?.stop(); runtime = null; starting = null; setItem(SESSION, null) }
 
 async function rt() {
@@ -156,7 +167,6 @@ async function rt() {
 const publicUser = (s) => ({ id: s.uid, email: s.email, fullname: s.fullname, is_admin: false, active_loginid: s.active_loginid,
   accounts: s.accounts.map(({ loginid, currency, is_virtual }) => ({ loginid, currency, is_virtual })) })
 
-const oauthUrl = () => `${CONFIG.oauthUrl}?${new URLSearchParams({ app_id: appId(), l: 'EN' })}`
 const signupUrl = () => (CONFIG.affiliate ? `${CONFIG.signupUrl}?t=${encodeURIComponent(CONFIG.affiliate)}` : CONFIG.signupUrl)
 
 // ---------------- routes ----------------
@@ -164,52 +174,48 @@ const routes = []
 const on = (method, pattern, fn) => routes.push([method, new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), fn])
 const CLOSED = ['won', 'lost', 'sold']
 
-on('GET', '/site', () => ({ brand: CONFIG.brand, tagline: CONFIG.tagline, support_email: CONFIG.supportEmail, oauth_url: oauthUrl(),
-  signup_url: signupUrl(), app_id: appId(), oauth_ready: appId() !== SHARED_APP_ID, static: true }))
+on('GET', '/site', () => ({ brand: CONFIG.brand, tagline: CONFIG.tagline, support_email: CONFIG.supportEmail,
+  signup_url: signupUrl(), oauth_app_id: oauthAppId(), oauth_ready: !!oauthAppId(), static: true }))
 
-on('PUT', '/site/app-id', ({ body }) => {
-  const id = body.app_id == null || body.app_id === '' ? null : String(body.app_id).trim()
-  if (id && !/^\d{1,9}$/.test(id)) fail(400, 'a Deriv app id is a number')
-  setItem(APP_ID_KEY, id)
-  return { app_id: appId(), oauth_ready: appId() !== SHARED_APP_ID }
+on('PUT', '/site/oauth-app-id', ({ body }) => {
+  setItem(OAUTH_APP_ID_KEY, cleanAppId(body.app_id))
+  return { oauth_app_id: oauthAppId(), oauth_ready: !!oauthAppId() }
 })
 
-// Registers this site with Deriv using an admin-scope API token (used once, never stored) and saves the app id.
-on('POST', '/site/register-app', async ({ body }) => {
-  const redirect = String(body.redirect_uri || '')
-  if (!/^https:\/\/|^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(redirect)) fail(400, 'redirect address must be https')
-  if (!body.token) fail(400, 'paste an API token that has the Admin scope')
-  const c = new DerivClient(CONFIG.wsUrl, SHARED_APP_ID, null, { timeout: 15000 })
-  c.start()
-  try {
-    if (!(await c.waitReady(15000))) fail(503, 'could not reach Deriv')
-    await c.request({ authorize: String(body.token) })
-    const r = (await c.request({ app_register: 1, name: CONFIG.brand, scopes: ['read', 'trade', 'trading_information'],
-      redirect_uri: redirect, homepage: redirect })).app_register
-    setItem(APP_ID_KEY, String(r.app_id))
-    return { app_id: String(r.app_id), oauth_ready: true }
-  } catch (e) { if (e instanceof HttpError) throw e; fail(400, e.message) } finally { c.stop() }
-})
-
+// Signs in with the access token "Log in with Deriv" returned; it lists the demo/real Options accounts it can trade.
 on('POST', '/auth/deriv', async ({ body }) => {
-  const accounts = (body.accounts || []).filter((a) => a.token).slice(0, 20)
-  if (!accounts.length) fail(401, 'no accounts returned by Deriv')
-  const results = await Promise.allSettled(accounts.map((a) => authorizeToken(CONFIG.wsUrl, appId(), a.token)))
-  const verified = [], users = new Set()
+  if (!body.access_token) fail(401, 'log in with Deriv first')
+  const pats = [String(body.access_token)]
+  if (body.app_id) setItem(OAUTH_APP_ID_KEY, cleanAppId(body.app_id))
+  const id = oauthAppId()
+  if (!id) fail(400, 'this site has no Deriv app id yet - see "Enable Log in with Deriv"')
+  const results = await Promise.allSettled(pats.map((t) => listAccounts(t, id, CONFIG.restUrl)))
+  const byId = new Map(), errors = []
   results.forEach((r, i) => {
-    if (r.status !== 'fulfilled') return   // disabled / self-excluded accounts may fail - skip them
-    const a = r.value, req = accounts[i]
-    if (req.loginid && a.loginid !== req.loginid) fail(401, 'token/account mismatch')
-    users.add(String(a.user_id || a.email || a.loginid))
-    verified.push({ loginid: a.loginid, currency: a.currency || (req.currency || '').toUpperCase(), is_virtual: !!a.is_virtual, token: req.token, email: a.email, fullname: a.fullname })
+    if (r.status !== 'fulfilled') return errors.push(r.reason?.message || String(r.reason))
+    for (const a of r.value) {
+      if (a.status && a.status !== 'active') continue
+      if (!byId.has(a.account_id)) byId.set(a.account_id, { loginid: a.account_id, currency: a.currency || 'USD', is_virtual: a.account_type !== 'real', token: pats[i] })
+    }
   })
-  if (!verified.length) fail(401, 'Deriv rejected every account token')
-  if (users.size !== 1) fail(401, 'accounts belong to different Deriv users')
-  const prev = session(), uid = [...users][0]
+  const verified = [...byId.values()]
+  if (!verified.length) {
+    if (errors.some((e) => /Invalid application/i.test(e))) {
+      const looksLikeName = !/\d/.test(id)   // Deriv's ids are random-looking codes of letters and digits; names rarely have digits
+      fail(401, `Deriv does not accept app id "${id}". ` + (looksLikeName
+        ? "That looks like the app's name. Enter its app id instead: open developers.deriv.com → Dashboard → Registered apps and copy the id shown for your app (a code of about 20 letters and digits)."
+        : 'Copy the app id from developers.deriv.com → Dashboard → Registered apps (older app ids such as 1089 no longer work).'))
+    }
+    fail(401, errors.length ? `Deriv refused the login: ${[...new Set(errors)].join('; ')}` : 'your Deriv login has no active Options accounts')
+  }
+  // the Options API exposes no user id; the account ids identify the user
+  const uid = `deriv:${verified.map((a) => a.loginid).sort()[0]}`
+  const prev = session()
   const keep = prev?.uid === uid && verified.some((a) => a.loginid === prev.active_loginid) ? prev.active_loginid : null
-  const s = { uid, email: (verified[0].email || '').toLowerCase(), fullname: verified[0].fullname || '', created_at: now(),
+  const s = { uid, email: '', fullname: '', created_at: now(), app_id: id,
+    ...(body.expires_at ? { expires_at: +body.expires_at / 1000 } : {}),
     active_loginid: keep || (verified.find((a) => a.is_virtual) || verified[0]).loginid,   // demo first - real money is never the default
-    accounts: verified.map(({ email, fullname, ...a }) => a) }
+    accounts: verified }
   signOutLocal()
   setItem(SESSION, s)
   new Store(uid).audit('security', 'signed in with Deriv')
@@ -222,8 +228,7 @@ on('POST', '/auth/logout', async ({ query }) => {
   const r = runtime
   if (r && query.get('revoke') === 'true') {
     for (const [b, x] of Object.entries(r.bots.rt)) if (x.running) await r.bots.stopBot(b)
-    try { await r.client.request({ logout: 1 }, 8000) } catch { /* best effort */ }
-    r.store.audit('security', 'signed out and revoked Deriv access')
+    r.store.audit('security', 'signed out and stopped all bots')
   }
   signOutLocal()
   return { ok: true }
@@ -393,6 +398,23 @@ on('GET', '/trades', async ({ query }) => {
   const r = await rt(), st = query.get('status'), b = query.get('bot_id'), n = Math.min(+(query.get('limit') || 200), 5000)
   return r.store.where('trades', (t) => (!st || t.status === st) && (!b || t.bot_id === b)).sort((a, b2) => b2.buy_time - a.buy_time).slice(0, n)
 })
+// A trade placed by hand on whichever account (demo or real) is active. Same safety path as the bots:
+// risk limits, order recorded before the buy, never re-sent, tracked to settlement.
+const UNITS = { t: [1, 10], s: [15, 3600], m: [1, 1440], h: [1, 24], d: [1, 365] }
+on('POST', '/trades/manual', async ({ body }) => {
+  const symbol = String(body.symbol || '').trim()
+  if (!/^[\w]{2,30}$/.test(symbol)) fail(400, 'choose a market')
+  if (!['UP', 'DOWN'].includes(body.direction)) fail(400, 'choose Rise or Fall')
+  const stake = +body.stake, duration = Math.round(+body.duration), unit = String(body.duration_unit || 't')
+  if (!(stake > 0)) fail(400, 'enter a stake above 0')
+  if (!UNITS[unit] || !(duration >= UNITS[unit][0] && duration <= UNITS[unit][1])) fail(400, `duration must be ${UNITS[unit]?.join('-') || ''} ${unit}`.trim())
+  const r = await rt()
+  const res = await r.exe.execute({ bot_id: 'manual', manual: true, symbol, direction: body.direction, stake, payout_assumption: 0,
+    contract: { family: 'rise_fall', duration, duration_unit: unit } })
+  if (!res.ok) fail(400, res.message)
+  return res
+})
+
 on('POST', '/trades/:cid/sell', async ({ p }) => {
   const r = await rt()
   if (!r.store.where('trades', (t) => t.contract_id === p.cid).length) fail(404, 'trade not found')

@@ -82,7 +82,8 @@ export class RiskManager {
     return Math.round(stake * 100) / 100
   }
 
-  check({ balance, symbol, loginid, botMaxStake }) {
+  /** stake: a stake the user chose by hand (manual trades); otherwise sized from the risk settings. */
+  check({ balance, symbol, loginid, botMaxStake, stake: chosen = null }) {
     const cfg = this.config()
     if (balance == null) return { approved: false, stake: 0, reasons: ['account balance unknown'] }
     const st = this.state(balance, loginid), r = []
@@ -104,7 +105,8 @@ export class RiskManager {
       [...this.reserved.values()].filter((x) => x.symbol === symbol).length
     if (nSym >= cfg.max_open_per_symbol) r.push(`already have an open position on ${symbol}`)
     if (st.trades_last_hour >= cfg.max_trades_per_hour) r.push('max trades per hour reached')
-    const stake = this.size(balance, botMaxStake)
+    const stake = chosen != null ? Math.round(chosen * 100) / 100 : this.size(balance, botMaxStake)
+    if (chosen != null && stake > cfg.max_stake) r.push(`stake ${stake} is above your max stake ${cfg.max_stake} (Settings)`)
     if (stake < cfg.min_stake) r.push(`computed stake ${stake} below Deriv minimum ${cfg.min_stake}`)
     if (balance && ((st.exposure + stake) / balance) * 100 > cfg.max_exposure_pct) r.push(`exposure would exceed ${cfg.max_exposure_pct}% of balance`)
     if (stake > balance) r.push('stake exceeds balance')

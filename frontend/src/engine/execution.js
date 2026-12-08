@@ -55,11 +55,13 @@ export class ExecutionEngine {
     this.lock = Promise.resolve(); this.contractsCache = new Map(); this.watch = new Set()
   }
 
-  tradingPermission() {
+  /** manual: a trade the user placed by hand - allowed on a real account without the bots' authorization. */
+  tradingPermission(manual = false) {
     if (this.store.kv('global_stop')) return [false, 'EMERGENCY STOP is active']
     const h = this.client.health
     if (!h.connected || !h.authorized) return [false, 'not connected/authorized to Deriv']
     if (h.is_virtual) return [true, 'demo account']
+    if (manual) return [true, 'real account - placed by you']
     const a = this.store.kv('real_trading_authorization') || {}
     if (a.authorized && a.loginid === h.loginid) return [true, 'real account - authorized']
     return [false, `REAL account ${h.loginid} not authorized for automated trading`]
@@ -99,13 +101,13 @@ export class ExecutionEngine {
 
   async executeInner(req) {
     const res = (ok, status, message, extra = {}) => ({ ok, status, message, ...extra })
-    const [ok, why] = this.tradingPermission()
+    const [ok, why] = this.tradingPermission(!!req.manual)
     if (!ok) return res(false, 'BLOCKED', why)
     if (this.unresolvedOrders().length) return res(false, 'BLOCKED', 'an earlier order is unresolved - reconciling first')
     if (req.signal_id != null && this.store.where('orders', (o) => o.signal_id === req.signal_id).length) return res(false, 'DUPLICATE', 'signal already has an order')
     let bal = this.client.account.balance
     try { bal = (await this.client.balance()).balance; this.client.account.balance = bal } catch { /* use cached */ }
-    const rd = this.risk.check({ balance: bal, symbol: req.symbol, loginid: this.client.health.loginid, botMaxStake: req.max_stake })
+    const rd = this.risk.check({ balance: bal, symbol: req.symbol, loginid: this.client.health.loginid, botMaxStake: req.max_stake, stake: req.stake ?? null })
     if (!rd.approved) return res(false, 'RISK_REJECTED', rd.reasons.join('; '), { details: rd })
     const spec = { family: 'rise_fall', ...req.contract }
     let payload

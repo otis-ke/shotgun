@@ -7,10 +7,3 @@ export function readOAuthRedirect(search = globalThis.location?.search || '') {
   }
   return accounts
 }
-
-/** Pasted text -> accounts: the address Deriv sent you to (…?acct1=..&token1=..) or API tokens. */
-export function parseCredentials(text) {
-  const t = String(text || '').trim()
-  if (/(^|[?&])token1=/.test(t)) return readOAuthRedirect(t.slice(t.indexOf('?') + 1).split('#')[0])
-  return t.split(/[\s,;]+/).filter((x) => /^[\w-]{8,}$/.test(x)).map((token) => ({ token }))
-}

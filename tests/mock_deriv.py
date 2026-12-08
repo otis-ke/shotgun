@@ -35,6 +35,17 @@ class MockDeriv:
         self.server = None
         self.port = None
         self.connections = 0
+        self.rest = None
+        self.rest_port = None
+        self.otps: dict[str, dict] = {}
+        self.oauth_codes: dict[str, dict] = {}
+
+    def issue_oauth_code(self, user: str, client_id: str, redirect_uri: str, code_challenge: str) -> str:
+        """What auth.deriv.com does after the user logs in: a one-time code bound to the PKCE challenge."""
+        code = f"code{random.randint(1, 10**12)}"
+        self.oauth_codes[code] = {"user": user, "client_id": client_id, "redirect_uri": redirect_uri,
+                                  "code_challenge": code_challenge}
+        return code
 
     # ---------- data ----------
     def _series(self, symbol: str, gran: int) -> list[dict]:
@@ -76,12 +87,111 @@ class MockDeriv:
     async def stop(self):
         self.server.close()
         await self.server.wait_closed()
+        if self.rest:
+            self.rest.close()
+            await self.rest.wait_closed()
+
+    # ---------- Options REST API (api.derivws.com): PAT -> accounts, one-time WebSocket URLs ----------
+    async def start_rest(self, port: int = 0):
+        self.rest = await asyncio.start_server(self._http, "127.0.0.1", port)
+        self.rest_port = self.rest.sockets[0].getsockname()[1]
+        return f"http://127.0.0.1:{self.rest_port}"
+
+    def pat_accounts(self, tok: str) -> list[dict]:
+        # "pat_<user>" -> one demo + one real account; "pat_demoonly-<user>" -> demo only
+        user = tok[4:]  # "pat_" or "oat_" (OAuth access token)
+        demo_only = user.startswith("demoonly-")
+        user = user.removeprefix("demoonly-")
+        n = zlib.crc32(user.encode()) % 100000
+        accts = [{"account_id": f"DOT{n}", "balance": self.balance, "currency": "USD", "group": "row",
+                  "status": "active", "account_type": "demo"}]
+        if not demo_only:
+            accts.append({"account_id": f"ROT{n}", "balance": self.balance, "currency": "USD", "group": "row",
+                          "status": "active", "account_type": "real"})
+        return accts
+
+    async def _http(self, reader, writer):
+        try:
+            head = (await reader.readuntil(b"\r\n\r\n")).decode().split("\r\n")
+            method, path, _ = head[0].split(" ", 2)
+            hdr = {k.strip().lower(): v.strip() for k, v in (h.split(":", 1) for h in head[1:] if ":" in h)}
+            raw = await reader.readexactly(int(hdr.get("content-length") or 0))
+            status, body = self._rest(method, path, hdr, raw.decode())
+        except Exception as e:  # noqa: BLE001
+            status, body = 400, str(e)
+        loc = ""
+        if isinstance(body, dict) and "__location" in body:
+            loc, body = f"Location: {body['__location']}\r\n", ""
+        data = body if isinstance(body, str) else json.dumps(body)
+        cors = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: authorization,deriv-app-id\r\n" \
+               "Access-Control-Allow-Methods: GET,POST,OPTIONS\r\n"
+        writer.write((f"HTTP/1.1 {status} X\r\nContent-Type: {'text/plain' if isinstance(body, str) else 'application/json'}\r\n"
+                      f"{cors}{loc}Content-Length: {len(data.encode())}\r\nConnection: close\r\n\r\n{data}").encode())
+        await writer.drain()
+        writer.close()
+
+    def _rest(self, method: str, path: str, hdr: dict, raw: str = ""):
+        meta = {"endpoint": path, "method": method}
+        if method == "OPTIONS":
+            return 204, ""
+        if method == "GET" and path.startswith("/oauth2/auth?"):  # the login page; ?login_as=<user> stands in for typing a password
+            from urllib.parse import parse_qs, urlencode
+            q = {k: v[0] for k, v in parse_qs(path.split("?", 1)[1]).items()}
+            if q.get("response_type") != "code" or q.get("code_challenge_method") != "S256" or not q.get("client_id"):
+                return 400, {"error": "invalid_request"}
+            code = self.issue_oauth_code(q.get("login_as", "user"), q["client_id"], q["redirect_uri"], q["code_challenge"])
+            return 302, {"__location": f"{q['redirect_uri']}?{urlencode({'code': code, 'state': q.get('state', '')})}"}
+        if path == "/oauth2/token":  # auth.deriv.com: authorization code + PKCE verifier -> access token
+            from urllib.parse import parse_qs
+            import base64
+            import hashlib
+            f = {k: v[0] for k, v in parse_qs(raw).items()}
+            grant = self.oauth_codes.pop(f.get("code", ""), None)  # single use
+            if not grant or grant["client_id"] != f.get("client_id") or grant["redirect_uri"] != f.get("redirect_uri"):
+                return 400, {"error": "invalid_grant", "error_description": "The authorization code is invalid or expired"}
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(f.get("code_verifier", "").encode()).digest()).rstrip(b"=").decode()
+            if challenge != grant["code_challenge"]:
+                return 400, {"error": "invalid_grant", "error_description": "PKCE verification failed"}
+            return 200, {"access_token": f"oat_{grant['user']}", "token_type": "bearer", "expires_in": 3600, "scope": "trade"}
+        auth = hdr.get("authorization", "")
+        if not auth.startswith("Bearer "):
+            return 401, {"errors": [{"status": 401, "code": "Unauthorized", "message": "missing bearer token"}], "meta": meta}
+        tok = auth[7:]
+        if tok.startswith("pat_") and not hdr.get("deriv-app-id"):
+            return 401, "Deriv-App-ID header is required for PAT tokens\n"
+        if hdr.get("deriv-app-id") == "1089" or not any(ch.isdigit() for ch in hdr.get("deriv-app-id", "0")):
+            return 401, "Invalid application\n"
+        if not tok.startswith(("pat_", "oat_")) or tok == "pat_bad":
+            return 401, {"errors": [{"status": 401, "code": "Unauthorized", "message": "invalid or expired token"}], "meta": meta}
+        accts = {a["account_id"]: a for a in self.pat_accounts(tok)}
+        base = "/trading/v1/options/accounts"
+        if method == "GET" and path == base:
+            for a in accts.values():
+                a["balance"] = self.balance
+            return 200, {"data": list(accts.values()), "meta": meta}
+        if method == "POST" and path.startswith(base + "/") and path.endswith("/otp"):
+            acc = accts.get(path[len(base) + 1:-4])
+            if not acc:
+                return 404, {"errors": [{"status": 404, "code": "NotFound", "message": "account not found"}], "meta": meta}
+            otp = f"otp{random.randint(1, 10**12)}"
+            self.otps[otp] = acc
+            kind = acc["account_type"]
+            return 200, {"data": {"url": f"ws://127.0.0.1:{self.port}/trading/v1/options/ws/{kind}?otp={otp}"}, "meta": meta}
+        return 404, {"errors": [{"status": 404, "code": "NotFound", "message": "no such endpoint"}], "meta": meta}
 
     async def _handler(self, ws):
         self.connections += 1
         tasks: dict[str, asyncio.Task] = {}
         authed = False
         login = None
+        path = ws.request.path if ws.request else "/"
+        options = path.startswith("/trading/v1/options/")  # the current API: stricter field names, no authorize
+        if "otp=" in path:
+            acc = self.otps.pop(path.split("otp=", 1)[1].split("&")[0], None)  # single use
+            if not acc:
+                await ws.close(4001, "invalid or expired otp")
+                return
+            authed, login = True, acc["account_id"]
         try:
             async for raw in ws:
                 req = json.loads(raw)
@@ -89,6 +199,11 @@ class MockDeriv:
                 send = lambda m: ws.send(json.dumps({**m, "req_id": rid, "echo_req": req}))  # noqa: E731
                 if "ping" in req:
                     await send({"msg_type": "ping", "ping": "pong"})
+                elif options and ("authorize" in req or req.get("product_type")
+                                  or ("proposal" in req and "symbol" in req and "proposal_open_contract" not in req)):
+                    bad = "authorize" if "authorize" in req else "product_type" if "product_type" in req else "symbol"
+                    await send({"error": {"code": "InputValidationFailed", "details": {bad: "field is not allowed"},
+                                          "message": f"Input validation failed: {bad}"}})
                 elif "authorize" in req:
                     tok = str(req["authorize"])
                     if tok == "bad" or "-" not in tok:
@@ -117,14 +232,18 @@ class MockDeriv:
                     await send({"msg_type": "forget", "forget": 1})
                 elif "active_symbols" in req:
                     await send({"msg_type": "active_symbols", "active_symbols": [
-                        {"symbol": s, "display_name": s, "market_display_name": "Derived",
-                         "submarket_display_name": "Continuous Indices", "exchange_is_open": 1}
+                        ({"underlying_symbol": s, "underlying_symbol_name": s, "market": "synthetic_index",
+                          "submarket": "random_index", "exchange_is_open": 1} if options else
+                         {"symbol": s, "display_name": s, "market_display_name": "Derived",
+                          "submarket_display_name": "Continuous Indices", "exchange_is_open": 1})
                         for s in ("R_100", "R_75", "R_50", "R_25", "1HZ100V", "1HZ75V")]})
                 elif "contracts_for" in req:
                     await send({"msg_type": "contracts_for", "contracts_for": {"available": [
                         {"contract_type": ct, "min_contract_duration": "1t" if ct.startswith("DIGIT") else "15s",
                          "max_contract_duration": "10t" if ct.startswith("DIGIT") else "365d"}
-                        for ct in ("CALL", "PUT", "ONETOUCH", "NOTOUCH", "DIGITOVER", "DIGITUNDER", "MULTUP", "MULTDOWN")]}})
+                        for ct in ("CALL", "PUT", "ONETOUCH", "NOTOUCH", "DIGITOVER", "DIGITUNDER", "MULTUP", "MULTDOWN")] + [
+                        # like Deriv: Rise/Fall also has a tick-expiry entry (1-10 ticks)
+                        {"contract_type": ct, "min_contract_duration": "1t", "max_contract_duration": "10t"} for ct in ("CALL", "PUT")]}})
                 elif "ticks_history" in req:
                     sym, gran = req["ticks_history"], int(req.get("granularity", 60))
                     s = self._series(sym, gran)[-int(req.get("count", 500)):]
@@ -143,7 +262,7 @@ class MockDeriv:
                     ratio = 0.95 if req["contract_type"] in ("CALL", "PUT") else 1.5
                     await send({"msg_type": "proposal", "proposal": {
                         "id": f"p{random.randint(1, 10**9)}", "ask_price": amt, "payout": round(amt * (1 + ratio), 2),
-                        "spot": self.spot(req["symbol"]), "longcode": "mock"}})
+                        "spot": self.spot(req.get("underlying_symbol") or req["symbol"]), "longcode": "mock"}})
                 elif "buy" in req:
                     if not authed:
                         await send({"error": {"code": "AuthorizationRequired", "message": "Please log in."}})
@@ -238,9 +357,12 @@ if __name__ == "__main__":  # manual dev server: python -m tests.mock_deriv [--p
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--candle-seconds", type=float, default=2)
+    ap.add_argument("--rest-port", type=int, default=0)
 
     async def main(a):
         m = MockDeriv(candle_seconds=a.candle_seconds)
-        print("mock Deriv on", await m.start(a.port), flush=True)
+        ws_url = await m.start(a.port)
+        print("mock REST on", await m.start_rest(a.rest_port), flush=True)
+        print("mock Deriv on", ws_url, flush=True)
         await asyncio.Future()
     asyncio.run(main(ap.parse_args()))

@@ -62,6 +62,8 @@ export default function Dashboard() {
         </Card>
       </div>
 
+      <ManualTrade status={status} onDone={reload} />
+
       <Card title="Market conditions">
         {!d.market.length ? <div className="empty">Start a bot to stream and analyse its markets.</div> :
           <div className="scroll"><table><thead><tr><th>Market</th><th>Price</th><th>Regime</th><th>Trend</th><th>Structure</th><th className="num">ADX</th><th className="num">RSI</th><th className="num">ATR</th><th>Patterns</th></tr></thead>
@@ -138,4 +140,41 @@ export function LiveChart({ symbol, gran, tick, height = 380, levels = [] }) {
   if (err) return <div className="alert err">{err}</div>
   if (!candles) return <div className="empty" style={{ height }}>Loading market data…</div>
   return <CandleChart candles={candles} overlays={overlays} liveBar={live} height={height} levels={levels} />
+}
+
+const MARKETS = [['R_10', 'Volatility 10'], ['R_25', 'Volatility 25'], ['R_50', 'Volatility 50'], ['R_75', 'Volatility 75'], ['R_100', 'Volatility 100'],
+  ['1HZ10V', 'Volatility 10 (1s)'], ['1HZ100V', 'Volatility 100 (1s)']]
+
+/** Rise/Fall trade placed by hand on the active account (demo or real). */
+function ManualTrade({ status, onDone }) {
+  const [f, setF] = useState({ symbol: 'R_100', stake: '1', duration: '5', duration_unit: 't' })
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState(null)
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  const h = status?.health || {}
+  const real = h.authorized && !h.is_virtual
+  const place = async (direction) => {
+    const what = `${direction === 'UP' ? 'RISE' : 'FALL'} on ${f.symbol}, stake ${f.stake} ${status?.currency || ''}, ${f.duration}${f.duration_unit}`
+    if (real && !window.confirm(`REAL MONEY: buy ${what} on ${h.loginid}?`)) return
+    setBusy(true); setMsg(null)
+    try {
+      const r = await api('/trades/manual', { method: 'POST', body: { ...f, direction } })
+      setMsg({ ok: true, text: `Bought ${what} - contract ${r.contract_id}` }); onDone?.()
+    } catch (e) { setMsg({ ok: false, text: e.message }) }
+    setBusy(false)
+  }
+  return (
+    <Card title="Place a trade" right={<span className={`badge ${real ? 'down' : 'active'}`}>{h.authorized ? `${real ? 'REAL' : 'DEMO'} · ${h.loginid}` : 'connecting…'}</span>}>
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'end' }}>
+        <label className="mini">Market<br /><select value={f.symbol} onChange={set('symbol')}>{MARKETS.map(([v, n]) => <option key={v} value={v}>{n}</option>)}</select></label>
+        <label className="mini">Stake ({status?.currency || '…'})<br /><input type="number" min="0.35" step="0.01" value={f.stake} onChange={set('stake')} style={{ width: 90 }} /></label>
+        <label className="mini">Duration<br /><input type="number" min="1" value={f.duration} onChange={set('duration')} style={{ width: 70 }} />
+          <select value={f.duration_unit} onChange={set('duration_unit')}><option value="t">ticks</option><option value="s">seconds</option><option value="m">minutes</option></select></label>
+        <button className="btn up" disabled={busy || !h.authorized} onClick={() => place('UP')}>▲ Rise</button>
+        <button className="btn down" disabled={busy || !h.authorized} onClick={() => place('DOWN')}>▼ Fall</button>
+      </div>
+      <div className="mini" style={{ marginTop: 6 }}>Switch between your demo and real account in the top bar. Your risk limits in Settings still apply.</div>
+      {msg && <div className={`alert ${msg.ok ? 'info' : 'err'}`} style={{ marginTop: 8 }}>{msg.text}</div>}
+    </Card>
+  )
 }

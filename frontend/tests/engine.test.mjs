@@ -8,18 +8,22 @@ import { fileURLToPath } from 'node:url'
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const PY = process.env.PYTHON || `${ROOT}.venv/Scripts/python.exe`
 const PORT = 8790 + Math.floor(Math.random() * 100)
-let mock, api, CONFIG, testing
+let mock, api, CONFIG, testing, restUrl
 
 before(async () => {
   mock = spawn(PY, ['-m', 'tests.mock_deriv', '--port', String(PORT), '--candle-seconds', '0.3'], { cwd: ROOT })
   await new Promise((resolve, reject) => {
-    mock.stdout.on('data', (d) => String(d).includes('mock Deriv on') && resolve())
+    mock.stdout.on('data', (d) => {
+      const rest = String(d).match(/mock REST on (\S+)/)
+      if (rest) restUrl = rest[1]
+      if (String(d).includes('mock Deriv on')) resolve()
+    })
     mock.on('exit', (c) => reject(new Error(`mock exited ${c}`)))
     setTimeout(() => reject(new Error('mock did not start')), 15000)
   })
   const m = await import('../src/engine/local-api.js')
   ;({ localApi: api, CONFIG, __testing: testing } = m)
-  CONFIG.wsUrl = `ws://127.0.0.1:${PORT}`
+  CONFIG.restUrl = restUrl
 })
 
 after(async () => { try { await api('/auth/logout', { method: 'POST' }) } catch { /* ignore */ } mock?.kill() })
@@ -32,31 +36,106 @@ test('unauthenticated calls are rejected', async () => {
   assert.equal((await call('/site')).static, true)
 })
 
-test('pasted Deriv redirect address or API tokens are understood', async () => {
-  const { parseCredentials } = await import('../src/credentials.js')
-  assert.deepEqual(parseCredentials('https://deriv.example/redirect?acct1=CR1&token1=a1-abcdefgh&cur1=usd&acct2=VRTC2&token2=a1-zyxwvuts&cur2=usd'),
+test('the Python-server build still reads its Deriv redirect address', async () => {
+  const { readOAuthRedirect } = await import('../src/credentials.js')
+  assert.deepEqual(readOAuthRedirect('?acct1=CR1&token1=a1-abcdefgh&cur1=usd&acct2=VRTC2&token2=a1-zyxwvuts&cur2=usd'),
     [{ loginid: 'CR1', token: 'a1-abcdefgh', currency: 'usd' }, { loginid: 'VRTC2', token: 'a1-zyxwvuts', currency: 'usd' }])
-  assert.deepEqual(parseCredentials('acct1=CR1&token1=a1-abcdefgh'), [{ loginid: 'CR1', token: 'a1-abcdefgh', currency: null }])
-  assert.deepEqual(parseCredentials(' example-token-aaaa ,\n example-token-bbbb '), [{ token: 'example-token-aaaa' }, { token: 'example-token-bbbb' }])
-  assert.deepEqual(parseCredentials('hi'), [])
+  assert.deepEqual(readOAuthRedirect('?hi=1'), [])
 })
 
-test('OAuth needs the owner app id; it can be saved or registered in the browser', async () => {
-  assert.equal((await call('/site')).oauth_ready, false)            // shared test app 1089 never returns here
-  await assert.rejects(call('/site/app-id', 'PUT', { app_id: 'abc' }), (e) => e.status === 400)
-  const s = await call('/site/app-id', 'PUT', { app_id: '12345' })
-  assert.deepEqual(s, { app_id: '12345', oauth_ready: true })
-  assert.match((await call('/site')).oauth_url, /app_id=12345/)
-  await assert.rejects(call('/site/register-app', 'POST', { token: 'admin-otis', redirect_uri: 'http://evil.example/' }), (e) => e.status === 400)
-  await assert.rejects(call('/site/register-app', 'POST', { token: 'bad', redirect_uri: 'https://otis-ke.github.io/shotgun/' }), (e) => e.status === 400)
-  const r = await call('/site/register-app', 'POST', { token: 'admin-otis', redirect_uri: 'https://otis-ke.github.io/shotgun/' })
-  assert.equal(r.app_id, '4242')
-  assert.equal((await call('/site')).app_id, '4242')
-  assert.equal((await call('/site/app-id', 'PUT', { app_id: null })).oauth_ready, false)
+test('token pasting is gone: only a "Log in with Deriv" access token signs in', async () => {
+  const site = await call('/site')
+  assert.equal(site.oauth_ready, false); assert.equal(site.oauth_app_id, ''); assert.equal('app_id' in site, false)
+  await assert.rejects(call('/site/app-id', 'PUT', { app_id: 'x1' }), (e) => e.status === 404)
+  await assert.rejects(call('/auth/deriv', 'POST', { accounts: [{ token: 'pat_otis' }], app_id: 'app1' }), (e) => e.status === 401 && /log in with Deriv/.test(e.message))
+  await assert.rejects(call('/site/oauth-app-id', 'PUT', { app_id: 'not an id!' }), (e) => e.status === 400)
+  await assert.rejects(call('/status'), (e) => e.status === 401)
 })
 
-test('API-token sign-in (no redirect needed) gives full account access', async () => {
-  const r = await call('/auth/deriv', 'POST', { accounts: [{ token: 'demo-tokenuser' }] })
+test('sign-in explains a wrong app id or a refused login', async () => {
+  const tok = { access_token: 'oat_otis' }
+  await assert.rejects(call('/auth/deriv', 'POST', tok), (e) => e.status === 400 && /no Deriv app id/.test(e.message))
+  await assert.rejects(call('/auth/deriv', 'POST', { ...tok, app_id: '1089' }), (e) => e.status === 401 && /does not accept app id "1089"/.test(e.message))
+  await assert.rejects(call('/auth/deriv', 'POST', { ...tok, app_id: 'otistradesetup' }), (e) => e.status === 401 && /looks like the app's name/.test(e.message))
+  await assert.rejects(call('/auth/deriv', 'POST', { access_token: 'nonsense', app_id: 'oauthApp123' }), (e) => e.status === 401 && /Deriv refused the login/.test(e.message))
+  await call('/site/oauth-app-id', 'PUT', { app_id: null })
+  await assert.rejects(call('/status'), (e) => e.status === 401)
+})
+
+const memoryStorage = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) } }
+
+/** Plays the user's part on Deriv's login page: follow the authorize URL, come back with ?code&state. */
+async function derivLogin(url, user) {
+  const r = await fetch(`${url}&login_as=${user}`, { redirect: 'manual' })
+  assert.equal(r.status, 302)
+  return new URL(r.headers.get('location'))
+}
+
+test('"Log in with Deriv": OAuth code + PKCE exchanged in the browser, then trading accounts', async () => {
+  const oauth = await import('../src/oauth.js')
+  Object.assign(oauth.OAUTH, { authorizeUrl: `${restUrl}/oauth2/auth`, tokenUrl: `${restUrl}/oauth2/token` })
+  const redirect = 'https://otistrade.online/'
+  assert.equal((await call('/site')).oauth_ready, false)
+  await assert.rejects(oauth.authorizeUrl({ clientId: '', redirect, storage: memoryStorage() }), /no Deriv app id/)
+  assert.deepEqual(await call('/site/oauth-app-id', 'PUT', { app_id: 'oauthApp123' }), { oauth_app_id: 'oauthApp123', oauth_ready: true })
+
+  // the URL carries a PKCE challenge, never the verifier
+  const storage = memoryStorage()
+  const url = await oauth.authorizeUrl({ clientId: 'oauthApp123', redirect, storage })
+  const q = new URL(url).searchParams
+  assert.equal(q.get('client_id'), 'oauthApp123'); assert.equal(q.get('redirect_uri'), redirect)
+  assert.equal(q.get('code_challenge_method'), 'S256'); assert.equal(q.get('scope'), 'trade')
+  const pending = JSON.parse(storage.getItem('ot:oauth_pending'))
+  assert.equal(q.get('code_challenge'), await oauth.codeChallenge(pending.verifier))
+  assert.ok(!url.includes(pending.verifier))
+  assert.equal(new URL(await oauth.authorizeUrl({ clientId: 'x', redirect, storage: memoryStorage(), signup: true })).searchParams.get('prompt'), 'registration')
+
+  const back = await derivLogin(url, 'otis')
+  assert.equal(back.origin + back.pathname, redirect)
+  const cb = oauth.readCallback(back.search)
+  const t = await oauth.finishLogin(cb, { storage })
+  assert.match(t.accessToken, /^oat_/); assert.equal(t.clientId, 'oauthApp123'); assert.ok(t.expiresAt > Date.now())
+  assert.equal(storage.getItem('ot:oauth_pending'), null)                                  // verifier is single use
+  await assert.rejects(oauth.finishLogin(cb, { storage }), /not from this browser/)       // replay fails
+
+  const r = await call('/auth/deriv', 'POST', { access_token: t.accessToken, expires_at: t.expiresAt, app_id: t.clientId })
+  assert.equal(r.user.accounts.length, 2)
+  assert.ok(r.user.accounts.find((a) => a.loginid === r.user.active_loginid).is_virtual)   // demo first
+  const s = await call('/status')
+  assert.equal(s.health.authorized, true); assert.equal(s.health.is_virtual, true); assert.ok(s.balance > 0)
+  await call('/auth/logout', 'POST')
+})
+
+test('OAuth return trips that must be refused', async () => {
+  const oauth = await import('../src/oauth.js')
+  const redirect = 'https://otistrade.online/'
+  assert.equal(oauth.readCallback('?foo=1'), null)
+  await assert.rejects(oauth.finishLogin(oauth.readCallback('?error=access_denied&error_description=User+cancelled'), { storage: memoryStorage() }), /User cancelled/)
+  // forged state (login CSRF)
+  let storage = memoryStorage()
+  let back = await derivLogin(await oauth.authorizeUrl({ clientId: 'oauthApp123', redirect, storage }), 'otis')
+  await assert.rejects(oauth.finishLogin({ ...oauth.readCallback(back.search), state: 'attacker' }, { storage }), /not from this browser/)
+  // too slow
+  storage = memoryStorage()
+  back = await derivLogin(await oauth.authorizeUrl({ clientId: 'oauthApp123', redirect, storage }), 'otis')
+  await assert.rejects(oauth.finishLogin(oauth.readCallback(back.search), { storage, now: Date.now() + 11 * 60 * 1000 }), /too long/)
+  // a stolen code is useless without this browser's verifier
+  storage = memoryStorage()
+  back = await derivLogin(await oauth.authorizeUrl({ clientId: 'oauthApp123', redirect, storage }), 'otis')
+  const p = JSON.parse(storage.getItem('ot:oauth_pending')); p.verifier = 'guessed-verifier-guessed-verifier-123'
+  storage.setItem('ot:oauth_pending', JSON.stringify(p))
+  await assert.rejects(oauth.finishLogin(oauth.readCallback(back.search), { storage }), /PKCE verification failed/)
+})
+
+test('an expired "Log in with Deriv" session signs out', async () => {
+  await call('/auth/deriv', 'POST', { access_token: 'oat_otis', expires_at: Date.now() + 1500 })
+  assert.equal((await call('/status')).health.authorized, true)
+  await sleep(1700)
+  await assert.rejects(call('/status'), (e) => e.status === 401)
+})
+
+test('a Deriv login with only a demo account trades on demo', async () => {
+  const r = await call('/auth/deriv', 'POST', { access_token: 'oat_demoonly-user', app_id: 'oauthApp123' })
   assert.equal(r.user.accounts.length, 1)
   const s = await call('/status')
   assert.equal(s.health.authorized, true)
@@ -65,9 +144,8 @@ test('API-token sign-in (no redirect needed) gives full account access', async (
   await call('/auth/logout', 'POST')
 })
 
-test('Deriv OAuth sign-in verifies tokens and defaults to demo', async () => {
-  await assert.rejects(call('/auth/deriv', 'POST', { accounts: [{ token: 'bad' }] }), (e) => e.status === 401)
-  const r = await call('/auth/deriv', 'POST', { accounts: [{ token: 'real-otis' }, { token: 'demo-otis' }] })
+test('one Deriv login covers demo and real; demo is the default', async () => {
+  const r = await call('/auth/deriv', 'POST', { access_token: 'oat_otis' })   // app id remembered
   assert.equal(r.user.accounts.length, 2)
   assert.ok(r.user.accounts.find((a) => a.loginid === r.user.active_loginid).is_virtual)
   const s = await call('/status')
@@ -124,6 +202,32 @@ test('execution: order recorded before buy, settles, no duplicates', async () =>
   const perf = await call('/analytics/performance')
   assert.equal(perf.equity_curve.length, 1)
   assert.equal((await call('/trades')).length, 1)
+})
+
+test('manual trades: placed by hand on demo, then on real after switching accounts', async () => {
+  const bad = (b, re) => assert.rejects(call('/trades/manual', 'POST', { symbol: 'R_50', direction: 'UP', stake: 1, duration: 5, duration_unit: 't', ...b }), (e) => e.status === 400 && re.test(e.message))
+  await bad({ direction: 'SIDEWAYS' }, /Rise or Fall/)
+  await bad({ stake: 0 }, /stake/)
+  await bad({ duration: 99, duration_unit: 't' }, /duration/)
+  await bad({ stake: 1e6 }, /max stake/)
+  const demo = await call('/trades/manual', 'POST', { symbol: 'R_50', direction: 'UP', stake: 2, duration: 5, duration_unit: 't' })
+  assert.equal(demo.status, 'BOUGHT'); assert.ok(demo.contract_id)
+  const t = (await call('/trades')).find((x) => String(x.contract_id) === String(demo.contract_id))
+  assert.equal(t.bot_id, 'manual'); assert.equal(t.stake, 2); assert.equal(t.is_virtual, true)
+  const order = (await call('/orders')).find((o) => o.coid === demo.coid)
+  assert.equal(order.status, 'BOUGHT'); assert.equal(order.request.contract_type, 'CALL'); assert.equal(order.request.duration_unit, 't')
+
+  const s = await call('/status')
+  const real = s.user.accounts.find((a) => !a.is_virtual)
+  await call('/account/switch', 'POST', { loginid: real.loginid })
+  const s2 = await call('/status')
+  assert.equal(s2.health.is_virtual, false); assert.equal(s2.health.loginid, real.loginid)
+  assert.equal(s2.trading_permission[0], false)                       // bots still need explicit real-money authorization
+  const live = await call('/trades/manual', 'POST', { symbol: 'R_25', direction: 'DOWN', stake: 1, duration: 1, duration_unit: 'm' })
+  assert.equal(live.status, 'BOUGHT')                                  // a trade the user places by hand goes through
+  assert.equal((await call('/trades')).find((x) => String(x.contract_id) === String(live.contract_id)).is_virtual, false)
+  await call('/account/switch', 'POST', { loginid: s.user.accounts.find((a) => a.is_virtual).loginid })
+  assert.equal((await call('/status')).health.is_virtual, true)
 })
 
 test('emergency stop blocks trading and bots', async () => {
