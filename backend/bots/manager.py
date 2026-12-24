@@ -213,6 +213,8 @@ class BotManager:
             status, decision = "rejected", f"confidence {score:.0f} < {cfg.get('min_confidence', 70)}"
         elif p is None and not (demo_acct and cfg.get("allow_uncalibrated_demo", True)):
             status, decision = "rejected", "strategy not yet validated out-of-sample (run walk-forward)"
+        elif not demo_acct and not self._validated(strat_id if cfg["strategy"] == "smart_ai" else bot_id):
+            status, decision = "rejected", "real account: the deployed version has not passed validation"
         elif p is not None and (ev or 0) <= 0:
             status, decision = "rejected", f"calibrated EV {ev:+.3f} <= 0"
         conflict = self._conflict(symbol, direction)
@@ -239,6 +241,10 @@ class BotManager:
             bus.publish("approval_needed", sig, user_id=self.uid)
             return
         await self._execute_signal(sig_id, cfg, snap, strat_id, raw)
+
+    def _validated(self, bot_id: str) -> bool:
+        """Has the version of this bot that is trading now passed walk-forward validation?"""
+        return bool((optimizer.active(self.uid, bot_id).get("_validation") or {}).get("passed_validation"))
 
     def _conflict(self, symbol: str, direction: str) -> str | None:
         open_t = db.rows(db.select(db.trades.c.direction, db.trades.c.bot_id).where(

@@ -230,7 +230,13 @@ def walk_forward(df: pd.DataFrame, strategy: Strategy, cfg: BTConfig, base_param
     final_p = params_used[-1] if params_used else strategy.params(base_params)
     stable = sum(1 for w in windows if (w["out_of_sample"].get("expectancy") or -1) > 0)
     be = breakeven_win_rate(cfg.payout_ratio) if cfg.family != "multiplier" else None
-    passed = bool(oos_stats["trades"] >= 30 and (oos_stats["expectancy"] or 0) > 0 and stable >= math.ceil(folds / 2)
+    # beating breakeven must be unlikely to be luck (one-sided 95%); a merely positive result is common on random prices
+    n = oos_stats["trades"]
+    if be is None:
+        z = oos_stats["sharpe"] or 0
+    else:
+        z = (oos_stats["wins"] / n - be) / math.sqrt(be * (1 - be) / n) if n else 0
+    passed = bool(z >= 1.645 and oos_stats["trades"] >= 30 and (oos_stats["expectancy"] or 0) > 0 and stable >= math.ceil(folds / 2)
                   and oos_stats["max_drawdown_pct"] <= 25)
     return {"strategy": strategy.id, "config": asdict(cfg), "windows": windows, "oos_stats": oos_stats,
             "recommended_params": final_p, "positive_folds": stable, "folds": folds,

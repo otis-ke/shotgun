@@ -53,6 +53,17 @@ export class Store {
   audit(category, message, extra = {}, level = 'INFO') {
     this.insert('audit', { ts: Date.now() / 1000, level, category, message, data: extra })
   }
+  /** Everything saved for this user. Sign-in tokens live outside this namespace, so a backup never holds them. */
+  dump() {
+    const s = ls(), out = {}
+    for (let i = 0; i < s.length; i++) { const k = s.key(i); if (k?.startsWith(this.p)) out[k.slice(this.p.length)] = getItem(k) }
+    return out
+  }
+  restore(data) {
+    const before = this.dump()
+    const write = (d) => { for (const k of Object.keys(this.dump())) setItem(this.p + k, null); for (const [k, v] of Object.entries(d)) setItem(this.p + k, v); this.cache = {} }
+    try { write(data) } catch (e) { write(before); throw e }   // e.g. storage full: put the old data back
+  }
   clearHistory() {
     for (const t of ['signals', 'audit', 'equity']) { this.cache[t] = []; setItem(this.p + t, []) }
   }

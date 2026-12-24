@@ -2,13 +2,13 @@
 // Deriv user gets their own runtime (Deriv connection, feed, bots, risk, execution, memory) inside
 // this tab, and all data stays in this browser. Bots trade only while the tab is open.
 import { PerformanceMemory } from './ai.js'
-import { BotManager, Configs, DEFAULT_BOTS, MarketFeed, botStats, durationBars } from './bots.js'
+import { BotManager, Configs, DEFAULT_BOTS, MarketFeed, botStats, durationBars, wholeCandles } from './bots.js'
 import { analyze } from './analysis.js'
 import { DerivClient, listAccounts, otpUrl, PUBLIC_WS_URL, REST_URL } from './deriv.js'
 import { ExecutionEngine } from './execution.js'
 import { computeAll } from './indicators.js'
 import { JOBS } from './jobs.js'
-import { RiskManager } from './risk.js'
+import { forAccount, RiskManager } from './risk.js'
 import { frameFromCandles } from './series.js'
 import { getItem, setItem, Store } from './store.js'
 import { STRATEGIES } from './strategies.js'
@@ -72,7 +72,7 @@ class Runtime {
     const id = sess.app_id || oauthAppId()
     this.client = new DerivClient(() => otpUrl(acct.token, id, acct.loginid, CONFIG.restUrl), { account: acct })
     this.feed = new MarketFeed(this.client)
-    this.risk = new RiskManager(this.store)
+    this.risk = new RiskManager(this.store, acct.loginid)
     this.memory = new PerformanceMemory(this.store)
     this.configs = new Configs(this.store)
     this.exe = new ExecutionEngine(this.client, this.store, this.risk, this.memory, bus)
@@ -145,21 +145,38 @@ class Runtime {
 
 let runtime = null, starting = null
 
+// Two tabs would each run the bots and buy every signal twice, so one tab per browser holds the engine.
+const ENGINE_LOCK = 'ot:engine'
+let releaseTab = null
+function acquireTab() {
+  if (releaseTab || !globalThis.navigator?.locks) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    navigator.locks.request(ENGINE_LOCK, { signal: AbortSignal.timeout(1500) }, () => new Promise((free) => { releaseTab = free; resolve() }))
+      .catch(() => reject(new HttpError(409, `${CONFIG.brand} is already open in another tab. Use that tab, or close it and reload this one.`)))
+  })
+}
+function shutdown() { runtime?.stop(); runtime = null; starting = null; releaseTab?.(); releaseTab = null }
+
 const session = () => {   // a "Log in with Deriv" session ends when Deriv's access token expires (no refresh tokens)
   const s = getItem(SESSION)
-  if (s?.expires_at && s.expires_at <= now()) { runtime?.stop(); runtime = null; starting = null; setItem(SESSION, null); return null }
+  if (s?.expires_at && s.expires_at <= now()) { shutdown(); setItem(SESSION, null); return null }
   return s
 }
-export function signOutLocal() { runtime?.stop(); runtime = null; starting = null; setItem(SESSION, null) }
+export function signOutLocal() { shutdown(); setItem(SESSION, null) }
 
 async function rt() {
   const s = session()
   if (!s) fail(401, 'not signed in')
   if (runtime && runtime.sess.uid === s.uid && runtime.sess.active_loginid === s.active_loginid) return runtime
   if (!starting) {
-    runtime?.stop()
-    const r = new Runtime(s)
-    starting = r.start().then(() => { runtime = r; starting = null; return r }, (e) => { starting = null; throw e })
+    const mine = starting = acquireTab().then(async () => {
+      runtime?.stop()
+      const r = new Runtime(s)
+      await r.start()
+      if (starting !== mine) { r.stop(); fail(401, 'signed out') }   // signed out while connecting
+      runtime = r
+      return r
+    }).finally(() => { if (starting === mine) starting = null })
   }
   return starting
 }
@@ -237,6 +254,7 @@ on('POST', '/auth/logout', async ({ query }) => {
 on('POST', '/account/switch', async ({ body }) => {
   const s = session(); if (!s) fail(401, 'not signed in')
   if (!s.accounts.some((a) => a.loginid === body.loginid)) fail(400, `account ${body.loginid} not linked`)
+  await rt()   // only the tab that runs the engine may switch accounts
   if (runtime && Object.values(runtime.bots.rt).some((x) => x.running)) fail(400, 'stop all bots before switching account')
   setItem(SESSION, { ...s, active_loginid: body.loginid })
   new Store(s.uid).audit('security', `active account switched to ${body.loginid}`)
@@ -249,7 +267,7 @@ on('GET', '/status', async () => {
   return { user: publicUser(r.sess), health: c.health, mode: r.bots.mode(), emergency_stop: r.store.kv('global_stop'),
     suspension: r.risk.suspension(), real_authorization: r.store.kv('real_trading_authorization'),
     trading_permission: r.exe.tradingPermission(), balance: c.account.balance ?? null, currency: c.health.currency,
-    unresolved_orders: r.exe.unresolvedOrders().length, market_feed: c.health.connected }
+    session_expires_at: r.sess.expires_at ?? null, unresolved_orders: r.exe.unresolvedOrders().length, market_feed: c.health.connected }
 })
 
 on('POST', '/deriv/authorize-real', async ({ body }) => {
@@ -270,19 +288,19 @@ on('GET', '/account/transactions', async ({ query }) => {
   try { return { statement: await r.client.statement(n), profit_table: await r.client.profitTable(n) } } catch (e) { fail(503, e.message) }
 })
 
-function pnlSince(store, ts) {
-  return +store.where('trades', (t) => t.sell_time >= ts && CLOSED.includes(t.status)).reduce((s, t) => s + (t.profit || 0), 0).toFixed(2)
+function pnlSince(store, ts, loginid) {
+  return +store.where('trades', (t) => forAccount(loginid)(t) && t.sell_time >= ts && CLOSED.includes(t.status)).reduce((s, t) => s + (t.profit || 0), 0).toFixed(2)
 }
 
 on('GET', '/dashboard', async () => {
   const r = await rt(), d = new Date(), bal = r.client.account.balance ?? null
   const day = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) / 1000
   const week = day - ((d.getUTCDay() + 6) % 7) * 86400, month = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) / 1000
-  const st = botStats(r.store), risk = r.risk.state(bal, r.client.health.loginid)
+  const me = r.sess.active_loginid, st = botStats(r.store, null, me), risk = r.risk.state(bal, me)
   return {
     balance: bal, currency: r.client.health.currency, available_balance: bal != null ? +(bal - risk.exposure).toFixed(2) : null,
-    pnl: { total: st.net_profit, daily: pnlSince(r.store, day), weekly: pnlSince(r.store, week), monthly: pnlSince(r.store, month) },
-    stats: st, risk, open_trades: r.store.where('trades', (t) => t.status === 'open').sort((a, b) => b.buy_time - a.buy_time),
+    pnl: { total: st.net_profit, daily: pnlSince(r.store, day, me), weekly: pnlSince(r.store, week, me), monthly: pnlSince(r.store, month, me) },
+    stats: st, risk, open_trades: r.exe.openTrades().sort((a, b) => b.buy_time - a.buy_time),
     active_bots: Object.entries(r.bots.rt).filter(([, x]) => x.running).map(([b]) => b),
     recent_signals: r.store.all('signals').slice(-25).reverse(), market: Object.values(r.bots.snapshots),
     prices: r.feed.lastPrice, mode: r.bots.mode(), health: r.client.health,
@@ -345,7 +363,7 @@ const bot = (r, id) => { if (!(id in r.bots.rt)) fail(404, 'unknown bot'); retur
 on('GET', '/bots', async () => { const r = await rt(); return Object.keys(r.bots.rt).map((b) => r.bots.status(b)) })
 on('GET', '/bots/:id', async ({ p }) => {
   const r = await rt(); bot(r, p.id)
-  return { ...r.bots.status(p.id), versions: r.configs.versions(p.id).slice(0, 30), degradation: r.configs.degradation(p.id) }
+  return { ...r.bots.status(p.id), versions: r.configs.versions(p.id).slice(0, 30), degradation: r.configs.degradation(p.id, r.sess.active_loginid) }
 })
 on('POST', '/bots/:id/start', async ({ p }) => { const r = await rt(); bot(r, p.id); await r.bots.startBot(p.id); return r.bots.status(p.id) })
 on('POST', '/bots/:id/stop', async ({ p }) => { const r = await rt(); bot(r, p.id); await r.bots.stopBot(p.id); return r.bots.status(p.id) })
@@ -368,6 +386,9 @@ on('POST', '/bots/:id/validate', async ({ p, body }) => {
   const days = body.days ?? 30, folds = body.folds ?? 4
   if (!(days >= 1 && days <= 365) || !(folds >= 2 && folds <= 8)) fail(400, 'days 1-365, folds 2-8')
   const cand = r.configs.candidate(p.id, body.overrides || {})
+  if (!wholeCandles(cand.contract, cand.granularity)) {
+    fail(400, `a ${cand.contract.duration}${cand.contract.duration_unit} contract can't be tested on ${cand.granularity / 60}-minute candles - make the duration a whole number of candles`)
+  }
   return exclusive(async () => {
     const end = Math.floor(now())
     const candles = await r.candles(body.symbol || cand.symbols[0], cand.granularity, end - Math.floor(days * 86400), end)
@@ -456,7 +477,7 @@ on('POST', '/backtest', async ({ body }) => {
 on('GET', '/strategies', () => Object.values(STRATEGIES).map((x) => ({ id: x.id, name: x.name, description: x.description, default_params: x.default_params, param_space: x.param_space })))
 
 on('GET', '/analytics/performance', async () => {
-  const r = await rt(), trades = r.store.where('trades', (t) => CLOSED.includes(t.status)).sort((a, b) => a.sell_time - b.sell_time)
+  const r = await rt(), me = r.sess.active_loginid, trades = r.store.where('trades', (t) => forAccount(me)(t) && CLOSED.includes(t.status)).sort((a, b) => a.sell_time - b.sell_time)
   let eq = 0
   const curve = [], daily = {}
   for (const t of trades) {
@@ -466,15 +487,37 @@ on('GET', '/analytics/performance', async () => {
     daily[d] = +((daily[d] || 0) + (t.profit || 0)).toFixed(2)
   }
   return { equity_curve: curve, daily_pnl: Object.keys(daily).sort().map((k) => ({ date: k, pnl: daily[k] })),
-    by_bot: Object.fromEntries(Object.keys(DEFAULT_BOTS).map((b) => [b, botStats(r.store, b)])), balance_history: r.store.all('equity').slice(-2000) }
+    by_bot: Object.fromEntries(Object.keys(DEFAULT_BOTS).map((b) => [b, botStats(r.store, b, me)])), balance_history: r.store.where('equity', forAccount(me)).slice(-2000) }
 })
 on('GET', '/analytics/calibration', async () => { const r = await rt(); return { calibration: r.memory.summary(), regimes: r.memory.regimeTable() } })
-on('GET', '/analytics/degradation', async () => { const r = await rt(); return Object.keys(DEFAULT_BOTS).map((b) => r.configs.degradation(b)) })
+on('GET', '/analytics/degradation', async () => { const r = await rt(); return Object.keys(DEFAULT_BOTS).map((b) => r.configs.degradation(b, r.sess.active_loginid)) })
 
 on('GET', '/logs', async ({ query }) => {
   const r = await rt(), cat = query.get('category'), n = Math.min(+(query.get('limit') || 200), 2000)
   return r.store.where('audit', (a) => !cat || a.category === cat).slice(-n).reverse()
 })
+// ---------------- backup: all history lives in this browser, so the user needs a way to keep it ----------------
+const BACKUP = 'otis-trade-backup'
+const NEVER_RESTORED = ['kv:real_trading_authorization', 'kv:mode', 'kv:global_stop']   // safety switches stay as they are now
+const TABLES = ['signals', 'trades', 'orders', 'audit', 'equity', 'bot_configs']
+on('GET', '/data/export', async () => { const r = await rt(); return { format: BACKUP, version: 1, user: r.sess.uid, exported_at: now(), data: r.store.dump() } })
+on('POST', '/data/import', async ({ body }) => {
+  const r = await rt()
+  if (body.format !== BACKUP || body.version !== 1 || !body.data || typeof body.data !== 'object') fail(400, 'this is not an Otis Trade backup file')
+  if (body.user !== r.sess.uid) fail(400, 'this backup belongs to a different Deriv login')
+  if (TABLES.some((t) => body.data[t] != null && !(Array.isArray(body.data[t]) && body.data[t].every((x) => x && typeof x === 'object')))) fail(400, 'this backup file is damaged')
+  if (!body.data.bot_configs?.length) fail(400, 'this backup file is damaged')
+  if (Object.values(r.bots.rt).some((x) => x.running)) fail(400, 'stop all bots before restoring a backup')
+  if (r.exe.openTrades().length || r.exe.unresolvedOrders().length) fail(400, 'wait for open trades to finish before restoring a backup')
+  const now_ = r.store.dump(), data = Object.fromEntries(Object.entries(body.data).filter(([k]) => !NEVER_RESTORED.includes(k)))
+  for (const k of Object.keys(now_)) if (NEVER_RESTORED.includes(k) || k.startsWith('kv:suspension:')) data[k] = now_[k]
+  data.bot_configs = data.bot_configs.map((c) => ({ ...c, params: { ...c.params, enabled: false } }))   // nothing starts by itself
+  r.store.restore(data)
+  r.configs.seedDefaults(); r.memory.refresh()
+  r.store.audit('security', 'data restored from a backup file')
+  return { trades: r.store.all('trades').length }
+})
+on('POST', '/data/clear-history', async () => { const r = await rt(); r.store.clearHistory(); r.store.audit('security', 'signals, activity log and balance history cleared'); return { ok: true } })
 on('POST', '/system/reconcile', async () => (await rt()).exe.reconcile())
 
 on('GET', '/admin/overview', () => fail(403, 'admin only'))

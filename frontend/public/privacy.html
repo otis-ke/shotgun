@@ -27,7 +27,6 @@
   <table>
     <tr><th>Information</th><th>Source</th><th>Where it is kept</th><th>Why</th></tr>
     <tr><td>Deriv account IDs, currencies and access tokens</td><td>Deriv, after you log in</td><td>Your browser's local storage</td><td>To connect to your Deriv account and place the trades you or your bots request</td></tr>
-    <tr><td>Name and email of your Deriv account</td><td>Deriv</td><td>Your browser's local storage</td><td>To show which account is signed in</td></tr>
     <tr><td>Bot settings, risk limits, signals, trade and order history, activity log</td><td>Created by you and the site</td><td>Your browser's local storage</td><td>To run your bots, enforce your risk limits and show your history</td></tr>
     <tr><td>Balances, prices and contract results</td><td>Deriv</td><td>Your browser (memory and local storage)</td><td>To display your account and settle trades</td></tr>
   </table>
@@ -35,7 +34,7 @@
 
   <h2>2. Who receives data</h2>
   <ul>
-    <li><strong>Deriv</strong> (oauth.deriv.com, ws.derivws.com): your browser connects directly to Deriv's official API to log in, read
+    <li><strong>Deriv</strong> (auth.deriv.com, api.derivws.com): your browser connects directly to Deriv's official API to log in, read
       market data and your account, and place trades. Deriv processes this data under
       <a href="https://deriv.com/tnc/security-and-privacy.pdf" rel="noopener">Deriv's privacy policy</a>.</li>
     <li><strong>GitHub Pages</strong> hosts the site's files. Like any web host, GitHub receives your IP address and browser details when you load the
@@ -54,8 +53,8 @@
 
   <h2>5. Your choices and rights</h2>
   <ul>
-    <li><strong>Sign out</strong> removes your Deriv tokens from the browser. <strong>Settings → Disconnect Deriv &amp; sign out</strong> also asks Deriv
-      to invalidate them.</li>
+    <li><strong>Sign out</strong> removes your Deriv tokens from the browser. <strong>Settings → Disconnect Deriv &amp; sign out</strong> also
+      stops your bots for good, so they do not restart at your next login.</li>
     <li>To delete everything, clear this site's data in your browser settings (Site settings → Clear data).</li>
     <li>You can revoke the site's access at any time from your Deriv account under <em>Security → Connected apps / API token</em>.</li>
     <li>Depending on where you live (for example under Kenya's Data Protection Act 2019 or the EU GDPR) you have rights to access, correct and

@@ -40,7 +40,7 @@ const RETURNING = 'ot:returning', SIGNED_OUT = 'ot:signed_out'
 const BASE = import.meta.env.BASE_URL
 
 export function PolicyLinks() {
-  return <span className="mini"><a href={`${BASE}privacy.html`}>Privacy Policy</a> · <a href={`${BASE}cookies.html`}>Cookie Policy</a></span>
+  return <span className="mini"><a href={`${BASE}terms.html`}>Terms & Risk</a> · <a href={`${BASE}privacy.html`}>Privacy Policy</a> · <a href={`${BASE}cookies.html`}>Cookie Policy</a></span>
 }
 
 function CookieNotice() {
@@ -93,7 +93,7 @@ function Login({ site, onDone }) {
     <div className="login">
       <div className="card">
         <div className="brand" style={{ padding: 0, fontSize: 20 }}>{site?.brand || '…'}<small>{site?.tagline}</small></div>
-        {busy ? <div className="alert info">Signing you in with Deriv…</div> : <>
+        {busy || !site ? <div className="alert info">{busy ? 'Signing you in with Deriv…' : 'Loading…'}</div> : <>
           {oauthReady ? <>
             <p className="muted" style={{ margin: 0 }}>Sign in with your Deriv account. You'll enter your password on Deriv's own website, then come straight back here — we never see your Deriv password.</p>
             {isStatic
@@ -142,7 +142,9 @@ export default function App() {
   const [pending, setPending] = useState(0)
   const listeners = useRef(new Set())
 
-  const refreshStatus = useCallback(() => api('/status').then(setStatus).catch(() => {}), [])
+  const [engineErr, setEngineErr] = useState(null)
+  const refreshStatus = useCallback(() => api('/status').then((s) => { setStatus(s); setEngineErr(null) })
+    .catch((e) => { if (e.status === 409) { setStatus(null); setEngineErr(e.message) } }), [])
   const onLogin = useCallback(() => setAuthed(true), [])
   useEffect(() => { const f = () => setAuthed(false); window.addEventListener('dat-logout', f); return () => window.removeEventListener('dat-logout', f) }, [])
   useEffect(() => { if (authed) location.hash = page }, [page, authed])
@@ -170,6 +172,7 @@ export default function App() {
   const Page = (pages.find((p) => p[0] === page) || pages[0])[2]
   const h = status?.health
   const estop = status?.emergency_stop
+  const minsLeft = status?.session_expires_at ? Math.max(0, Math.ceil((status.session_expires_at - Date.now() / 1000) / 60)) : null
   const signOut = async (everywhere = false) => {
     try { await api(`/auth/logout${everywhere ? '?everywhere=true' : ''}`, { method: 'POST' }) } catch { /* ignore */ }
     flag.set(SIGNED_OUT, true)
@@ -201,6 +204,7 @@ export default function App() {
             {status?.suspension && <span className="badge down">SUSPENDED: {status.suspension.reason}</span>}
             {status?.unresolved_orders > 0 && <span className="badge pending">{status.unresolved_orders} order(s) reconciling</span>}
             {h?.authorized && !h?.is_virtual && <span className="badge down">REAL MONEY</span>}
+            {minsLeft !== null && minsLeft <= 15 && <span className="badge pending" title="Deriv logins expire. Bots pause until you are signed in again.">Deriv login ends in {minsLeft} min</span>}
             <span className="grow" />
             <button className={`estop ${estop ? 'active' : ''}`} onClick={async () => {
               if (estop) { if (confirm('Clear emergency stop? Bots stay stopped until you start them.')) await api('/emergency-stop', { method: 'DELETE' }) }
@@ -208,7 +212,7 @@ export default function App() {
               refreshStatus()
             }}>{estop ? 'E-STOP ACTIVE — CLEAR' : 'EMERGENCY STOP'}</button>
           </div>
-          <div className="page"><Page /></div>
+          <div className="page">{engineErr ? <div className="alert err">{engineErr}</div> : <Page />}</div>
         </div>
       </div>
       <CookieNotice />

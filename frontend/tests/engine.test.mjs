@@ -260,6 +260,37 @@ test('real account needs explicit authorization', async () => {
   await call('/deriv/authorize-real', 'DELETE')
 })
 
+test('statistics cover only the active account', async () => {
+  const s = await call('/status'), trades = await call('/trades')
+  const mine = trades.filter((t) => t.loginid === s.user.active_loginid && t.status !== 'open').length
+  assert.ok(trades.every((t) => t.loginid) && trades.length > mine)
+  assert.equal((await call('/dashboard')).stats.trades, mine)
+})
+
+test('backup and restore: no login inside, bots stay stopped, foreign files refused', async () => {
+  const b = JSON.parse(JSON.stringify(await call('/data/export'))), n = (await call('/trades')).length
+  assert.ok(n > 0 && !JSON.stringify(b).includes('oat_'))
+  await assert.rejects(call('/data/import', 'POST', { hello: 1 }), (e) => e.status === 400)
+  await assert.rejects(call('/data/import', 'POST', { ...b, user: 'deriv:other' }), (e) => e.status === 400 && /different/.test(e.message))
+  const r = await testing.runtime()
+  for (let i = 0; i < 60 && r.exe.openTrades().length; i++) { await r.exe.pollOpen(); await sleep(200) }
+  r.store.setKv('real_trading_authorization', null)
+  b.data['kv:real_trading_authorization'] = { authorized: true, loginid: r.sess.active_loginid }
+  assert.equal((await call('/data/import', 'POST', b)).trades, n)
+  assert.equal(r.store.kv('real_trading_authorization'), null)            // a file can never authorize real money
+  assert.ok((await call('/bots')).every((x) => !x.enabled && !x.running))
+})
+
+test('only one tab runs the engine', { skip: !globalThis.navigator?.locks && 'no Web Locks in this Node' }, async () => {
+  await call('/auth/logout', 'POST')
+  let free
+  await new Promise((got) => { navigator.locks.request('ot:engine', () => new Promise((f) => { free = f; got() })) })   // "another tab"
+  await call('/auth/deriv', 'POST', { access_token: 'oat_otis' })
+  await assert.rejects(call('/status'), (e) => e.status === 409 && /another tab/.test(e.message))
+  free()
+  assert.equal((await call('/status')).health.authorized, true)
+})
+
 test('sign out clears the session', async () => {
   await call('/auth/logout', 'POST')
   await assert.rejects(call('/status'), (e) => e.status === 401)

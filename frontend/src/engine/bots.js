@@ -4,6 +4,7 @@
 import { binomialZ, decide, expectedValue } from './ai.js'
 import { analyze } from './analysis.js'
 import { computeAll } from './indicators.js'
+import { forAccount } from './risk.js'
 import { frameFromCandles } from './series.js'
 import { STRATEGIES } from './strategies.js'
 
@@ -65,7 +66,7 @@ export class MarketFeed {
 
 // ---------------- versioned bot configurations ----------------
 export const DEFAULT_BOTS = {
-  trend: { name: 'Trend Following Bot', strategy: 'trend', symbols: ['R_100'], granularity: 300, contract: { family: 'rise_fall', duration: 3, duration_unit: 'm' } },
+  trend: { name: 'Trend Following Bot', strategy: 'trend', symbols: ['R_100'], granularity: 300, contract: { family: 'rise_fall', duration: 5, duration_unit: 'm' } },
   price_action: { name: 'Price Action Bot', strategy: 'price_action', symbols: ['R_75'], granularity: 300, contract: { family: 'rise_fall', duration: 15, duration_unit: 'm' } },
   scalping: { name: 'Scalping Bot', strategy: 'scalping', symbols: ['1HZ100V'], granularity: 60, contract: { family: 'rise_fall', duration: 3, duration_unit: 'm' } },
   reversal: { name: 'Reversal Bot', strategy: 'reversal', symbols: ['R_50'], granularity: 300, contract: { family: 'rise_fall', duration: 15, duration_unit: 'm' } },
@@ -76,10 +77,10 @@ export const DEFAULT_BOTS = {
 const COMMON = { enabled: false, params: {}, min_confidence: 70, auto_execute: false, max_stake: null, payout_assumption: 0.9, cooldown_bars: 1, allow_uncalibrated_demo: true }
 const OPERATIONAL = ['enabled', 'symbols', 'min_confidence', 'auto_execute', 'max_stake', 'payout_assumption', 'cooldown_bars', 'name', 'allow_uncalibrated_demo', 'min_agree', 'min_ev']
 
-export const durationBars = (c, gran) => {
-  const unit = { s: 1, m: 60, h: 3600, d: 86400, t: 2 }[c.duration_unit || 'm']
-  return Math.max(1, Math.round(((c.duration ?? 5) * unit) / gran))
-}
+const durationSecs = (c) => (c.duration ?? 5) * { s: 1, m: 60, h: 3600, d: 86400, t: 2 }[c.duration_unit || 'm']
+export const durationBars = (c, gran) => Math.max(1, Math.round(durationSecs(c) / gran))
+/** Candle backtests can only settle on a candle close; any other duration would test a different contract. */
+export const wholeCandles = (c, gran) => c.family === 'multiplier' || (durationSecs(c) >= gran && durationSecs(c) % gran === 0)
 
 export class Configs {
   constructor(store) { this.store = store }
@@ -101,6 +102,9 @@ export class Configs {
   nextVersion(bot) { return Math.max(0, ...this.rows(bot).map((r) => r.version)) + 1 }
   archiveActive(bot) { this.store.update('bot_configs', (r) => r.bot_id === bot && r.status === 'active', { status: 'archived' }) }
   strip(cfg) { return Object.fromEntries(Object.entries(cfg).filter(([k]) => !k.startsWith('_'))) }
+
+  /** Has the version of this bot that is trading now passed walk-forward validation? */
+  validated(bot) { try { return !!this.active(bot)._validation?.passed_validation } catch { return false } }
 
   /** Operational settings don't change trading logic -> versioned and applied immediately. */
   updateOperational(bot, changes) {
@@ -150,9 +154,9 @@ export class Configs {
   }
 
   /** Is the live record significantly worse than the validated OOS expectation? */
-  degradation(bot, minTrades = 30) {
+  degradation(bot, loginid = null, minTrades = 30) {
     const cfg = this.active(bot), expected = cfg._validation?.oos_stats?.win_rate
-    const t = this.store.where('trades', (x) => x.bot_id === bot && x.buy_time >= cfg._created_at && CLOSED.includes(x.status))
+    const t = this.store.where('trades', (x) => x.bot_id === bot && forAccount(loginid)(x) && x.buy_time >= cfg._created_at && CLOSED.includes(x.status))
     const n = t.length, w = t.filter((x) => x.status === 'won').length
     const be = 1 / (1 + (cfg.payout_assumption ?? 0.9)), ref = expected ?? be
     const z = n ? binomialZ(w, n, ref) : null
@@ -161,8 +165,10 @@ export class Configs {
   }
 }
 
-export function botStats(store, bot = null) {
-  const t = store.where('trades', (x) => CLOSED.includes(x.status) && (!bot || x.bot_id === bot)).sort((a, b) => a.sell_time - b.sell_time)
+/** loginid: count one account only, so demo results never look like real ones. */
+export function botStats(store, bot = null, loginid = null) {
+  const mine = forAccount(loginid)
+  const t = store.where('trades', (x) => mine(x) && CLOSED.includes(x.status) && (!bot || x.bot_id === bot)).sort((a, b) => a.sell_time - b.sell_time)
   const n = t.length, pnl = t.map((x) => x.profit || 0), wins = pnl.filter((p) => p > 0).length
   const gp = pnl.filter((p) => p > 0).reduce((a, b) => a + b, 0), gl = -pnl.filter((p) => p <= 0).reduce((a, b) => a + b, 0)
   let eq = 0, peak = 0, dd = 0
@@ -170,7 +176,7 @@ export function botStats(store, bot = null) {
   const sum = pnl.reduce((a, b) => a + b, 0)
   return { trades: n, wins, losses: n - wins, win_rate: n ? +(wins / n).toFixed(4) : null, net_profit: +sum.toFixed(2),
     profit_factor: gl ? +(gp / gl).toFixed(3) : null, max_drawdown: +dd.toFixed(2),
-    open: store.where('trades', (x) => x.status === 'open' && (!bot || x.bot_id === bot)).length, expectancy: n ? +(sum / n).toFixed(4) : null }
+    open: store.where('trades', (x) => mine(x) && x.status === 'open' && (!bot || x.bot_id === bot)).length, expectancy: n ? +(sum / n).toFixed(4) : null }
 }
 
 // ---------------- bot manager ----------------
@@ -299,6 +305,7 @@ export class BotManager {
     const minConf = cfg.min_confidence ?? 70
     if (score < minConf) { status = 'rejected'; decision = `confidence ${score.toFixed(0)} < ${minConf}` }
     else if (p === null && !allowUncal) { status = 'rejected'; decision = 'strategy not yet validated out-of-sample (run walk-forward)' }
+    else if (!demo && !this.configs.validated(cfg.strategy === 'smart_ai' ? strat : bot)) { status = 'rejected'; decision = 'real account: the deployed version has not passed validation' }
     else if (p !== null && (ev || 0) <= 0) { status = 'rejected'; decision = `calibrated EV ${ev >= 0 ? '+' : ''}${(ev ?? 0).toFixed(3)} <= 0` }
     const conflict = this.conflict(symbol, direction)
     if (status === 'pending' && conflict) { status = 'rejected'; decision = conflict }
@@ -317,7 +324,7 @@ export class BotManager {
   }
 
   conflict(symbol, direction) {
-    for (const t of this.store.where('trades', (x) => x.status === 'open' && x.symbol === symbol)) {
+    for (const t of this.exe.openTrades().filter((x) => x.symbol === symbol)) {
       if (t.direction && t.direction !== direction) return `conflicts with open ${t.direction} position from ${t.bot_id}`
     }
     const recent = this.store.where('signals', (s) => s.symbol === symbol && s.direction === direction && ['executed', 'pending', 'approved'].includes(s.status) && s.ts >= now() - 30)
@@ -361,14 +368,14 @@ export class BotManager {
       auto_execute: cfg.auto_execute, max_stake: cfg.max_stake, payout_assumption: cfg.payout_assumption, version: cfg._version,
       validated: !!cfg._validation?.passed_validation, last_signal: rt.last_signal, last_eval: rt.last_eval, errors: rt.errors,
       description: STRATEGIES[cfg.strategy]?.description || 'Meta-strategy: weighs the specialists by validated performance and regime, stands aside on conflict.',
-      stats: botStats(this.store, bot) }
+      stats: botStats(this.store, bot, this.client.health.loginid) }
   }
 
   async checkDegradation() {
     const out = []
     for (const [b, rt] of Object.entries(this.rt)) {
       let d
-      try { d = this.configs.degradation(b) } catch { continue }
+      try { d = this.configs.degradation(b, this.client.health.loginid) } catch { continue }
       out.push(d)
       if (d.degraded && rt.running && this.store.kv('auto_disable_degraded', true)) {
         await this.stopBot(b)

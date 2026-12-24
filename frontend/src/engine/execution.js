@@ -3,6 +3,7 @@
 // and a buy whose connection drops becomes UNKNOWN and blocks new orders until reconciled
 // against Deriv's own records (portfolio + profit table). Reconciliation never re-sends anything.
 import { ConnectionLost, DerivError, NotConnected, Timeout } from './deriv.js'
+import { forAccount } from './risk.js'
 
 const FAMILIES = {
   rise_fall: { UP: 'CALL', DOWN: 'PUT' }, higher_lower: { UP: 'CALL', DOWN: 'PUT', barrier: true },
@@ -67,7 +68,10 @@ export class ExecutionEngine {
     return [false, `REAL account ${h.loginid} not authorized for automated trading`]
   }
 
-  unresolvedOrders() { return this.store.where('orders', (o) => UNRESOLVED.includes(o.status)) }
+  /** Only the connected account's rows: Deriv can't answer for the user's other accounts on this connection. */
+  mine(r) { return forAccount(this.client.health.loginid)(r) }
+  openTrades() { return this.store.where('trades', (t) => t.status === 'open' && this.mine(t)) }
+  unresolvedOrders() { return this.store.where('orders', (o) => UNRESOLVED.includes(o.status) && this.mine(o)) }
 
   async contractsFor(symbol) {
     const c = this.contractsCache.get(symbol)
@@ -129,7 +133,7 @@ export class ExecutionEngine {
       }
     }
     const coid = uid()
-    this.store.insert('orders', { coid, ts: now(), signal_id: req.signal_id ?? null, bot_id: req.bot_id, symbol: req.symbol,
+    this.store.insert('orders', { coid, ts: now(), loginid: this.client.health.loginid, signal_id: req.signal_id ?? null, bot_id: req.bot_id, symbol: req.symbol,
       contract_type: payload.contract_type, request: { ...payload, proposal_id: prop.id }, stake: ask, payout, status: 'PENDING', updated_at: now() })
     this.risk.reserve(coid, req.symbol, ask, req.bot_id)
     this.setOrder(coid, 'SENT')
@@ -164,7 +168,7 @@ export class ExecutionEngine {
 
   recordTrade(coid, cid, req, payload, stake, payout, buyTime) {
     if (!this.store.where('trades', (t) => t.contract_id === cid).length) {
-      this.store.insert('trades', { contract_id: cid, coid, bot_id: req.bot_id, symbol: req.symbol, contract_type: payload.contract_type,
+      this.store.insert('trades', { contract_id: cid, coid, loginid: this.client.health.loginid, bot_id: req.bot_id, symbol: req.symbol, contract_type: payload.contract_type,
         direction: req.direction, stake, payout, buy_time: buyTime, sell_time: null, entry_spot: null, exit_spot: null, profit: null,
         status: 'open', is_virtual: !!this.client.health.is_virtual, confidence: req.confidence ?? null, regime: req.regime ?? null,
         features: req.features || {} })
@@ -204,7 +208,7 @@ export class ExecutionEngine {
   }
 
   async pollOpen() {
-    for (const t of this.store.where('trades', (x) => x.status === 'open')) {
+    for (const t of this.openTrades()) {
       try {
         const poc = await this.client.contractStatus(t.contract_id)
         await this.applyPoc(poc)
@@ -255,13 +259,13 @@ export class ExecutionEngine {
     }
     for (const c of cands) {   // contracts opened outside this app still count toward exposure
       if (c.open && !known.has(c.contract_id)) {
-        this.store.insert('trades', { contract_id: c.contract_id, bot_id: 'external', symbol: c.symbol, contract_type: c.contract_type,
+        this.store.insert('trades', { contract_id: c.contract_id, loginid: this.client.health.loginid, bot_id: 'external', symbol: c.symbol, contract_type: c.contract_type,
           stake: c.buy_price, payout: f(c.payout), buy_time: c.purchase_time, status: 'open', is_virtual: !!this.client.health.is_virtual, features: {} })
         known.add(c.contract_id); out.adopted.push(c.contract_id)
         this.store.audit('reconcile', `adopted external open contract ${c.contract_id}`)
       }
     }
-    for (const t of this.store.where('trades', (x) => x.status === 'open')) await this.track(t.contract_id)
+    for (const t of this.openTrades()) await this.track(t.contract_id)
     await this.pollOpen()
     if (out.resolved.length || out.adopted.length) this.bus.publish('reconciled', out)
     return out

@@ -1,6 +1,7 @@
 // Event-driven backtester + walk-forward validation (port of backend/backtesting/engine).
 // Signal on CLOSED bar i, entry at bar i+1 OPEN; Rise/Fall ties lose; multiplier SL fills before TP.
 import { regimeSeries } from './analysis.js'
+import { binomialZ } from './ai.js'
 import { computeAll } from './indicators.js'
 import { isNum } from './series.js'
 
@@ -153,7 +154,9 @@ export function walkForward(df, strategy, cfg, baseParams, folds = 4, trainFrac 
   }
   const oosStats = stats(oosTrades, cfg.initial_balance)
   const stable = windows.filter((w) => (w.out_of_sample.expectancy ?? -1) > 0).length
-  const passed = oosStats.trades >= 30 && (oosStats.expectancy || 0) > 0 && stable >= Math.ceil(folds / 2) && oosStats.max_drawdown_pct <= 25
+  // beating breakeven must be unlikely to be luck (one-sided 95%); a merely positive result is common on random prices
+  const z = cfg.family !== 'multiplier' ? binomialZ(oosStats.wins || 0, oosStats.trades, breakevenWinRate(cfg.payout_ratio)) : oosStats.sharpe
+  const passed = (z ?? 0) >= 1.645 && oosStats.trades >= 30 && (oosStats.expectancy || 0) > 0 && stable >= Math.ceil(folds / 2) && oosStats.max_drawdown_pct <= 25
   return {
     strategy: strategy.id, config: cfg, windows, oos_stats: oosStats,
     recommended_params: paramsUsed.at(-1) || strategy.params(baseParams), positive_folds: stable, folds,

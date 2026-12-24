@@ -46,6 +46,16 @@ def test_consecutive_losses_suspend():
     assert risk_manager.suspension() is not None
     risk_manager.resume()
     assert risk_manager.suspension() is None
+    assert risk_manager.check(balance=1000, symbol="R_100", bot_id="trend").approved  # old losses do not re-suspend
+
+
+def test_trading_resumes_after_cooldown(monkeypatch):
+    for i in range(3):
+        _trade(f"L{i}", "lost", -1, t=time.time() - 10 + i)
+    assert not risk_manager.check(balance=1000, symbol="R_100", bot_id="trend").approved
+    later = time.time() + 2 * 3600
+    monkeypatch.setattr(time, "time", lambda: later)
+    assert risk_manager.check(balance=1000, symbol="R_100", bot_id="trend").approved
 
 
 def test_daily_loss_limit():

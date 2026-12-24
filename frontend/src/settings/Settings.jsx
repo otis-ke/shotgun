@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, fmt } from '../api'
 import { useLive } from '../App'
 import { Action, Card, useApi } from '../components'
@@ -20,7 +20,7 @@ const RISK = [
 const PHRASE = 'I ACCEPT REAL MONEY RISK'
 
 export default function Settings() {
-  const { status, refreshStatus, signOut } = useLive()
+  const { status, refreshStatus, signOut, site } = useLive()
   const h = status?.health || {}
   const [risk, reloadRisk] = useApi('/risk')
   const [rf, setRf] = useState(null)
@@ -47,7 +47,7 @@ export default function Settings() {
           <div className="mini" style={{ margin: '10px 0' }}>Accounts come from your Deriv login. To add one (e.g. a new real account), open it on Deriv, then sign out here and log in with Deriv again. Switching account requires all bots to be stopped.</div>
           <div className="row">
             <button className="btn" onClick={() => signOut(true)}>Sign out on all devices</button>
-            <Action className="btn bad" confirm="Stop all bots, revoke this site's access to your Deriv accounts and sign out?"
+            <Action className="btn bad" confirm={site?.static ? 'Stop all bots, delete your Deriv access from this browser and sign out?' : "Stop all bots, revoke this site's access to your Deriv accounts and sign out?"}
               onClick={() => api('/auth/logout?revoke=true', { method: 'POST' })} onDone={() => signOut(false)}>Disconnect Deriv & sign out</Action>
           </div>
         </Card>
@@ -83,7 +83,7 @@ export default function Settings() {
       <Card title="Risk management (applies to every bot, including Smart AI)">
         {!rf ? 'Loading…' : <>
           <div className="form">{RISK.map(([k, l, step]) => (
-            <label key={k} className="f">{l}<input type="number" step={step} value={rf[k] ?? ''} placeholder="off" onChange={(e) => setRf({ ...rf, [k]: e.target.value })} /></label>))}</div>
+            <label key={k} className="f">{l}<input type="number" step={step} value={rf[k] ?? ''} placeholder={['fixed_stake', 'daily_profit_target_pct'].includes(k) ? 'off' : 'required'} onChange={(e) => setRf({ ...rf, [k]: e.target.value })} /></label>))}</div>
           <div className="mini" style={{ margin: '8px 0' }}>Stake is a fixed fraction of the current balance and never increases after a loss — martingale and loss-chasing are impossible by design. Risk per trade is capped at 5%.</div>
           <div className="row">
             <Action className="btn primary" onClick={() => api('/risk', { method: 'PUT', body: Object.fromEntries(Object.entries(rf).map(([k, v]) => [k, v === '' ? null : +v])) })}
@@ -93,6 +93,8 @@ export default function Settings() {
         </>}
       </Card>
 
+      {site?.static && <DataCard />}
+
       <Card title="Maintenance">
         <div className="row">
           <Action onClick={() => api('/risk/resume', { method: 'POST' })} onDone={refreshStatus} confirm="Clear the current risk suspension?">Clear risk suspension</Action>
@@ -101,5 +103,39 @@ export default function Settings() {
         </div>
       </Card>
     </>
+  )
+}
+
+/** Static site only: history exists in this browser alone, so clearing browser data would lose it. */
+function DataCard() {
+  const file = useRef(null)
+  const [msg, setMsg] = useState(null)
+  const save = async () => {
+    const b = await api('/data/export')
+    const url = URL.createObjectURL(new Blob([JSON.stringify(b)], { type: 'application/json' }))
+    const a = document.createElement('a'); a.href = url; a.download = `otis-trade-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  const restore = async (e) => {
+    const f = e.target.files[0]; e.target.value = ''
+    if (!f || !window.confirm('Replace the history and bot settings in this browser with this backup?')) return
+    try {
+      let body; try { body = JSON.parse(await f.text()) } catch { throw new Error('this is not an Otis Trade backup file') }
+      const r = await api('/data/import', { method: 'POST', body })
+      setMsg({ ok: true, text: `Restored ${r.trades} trades. All bots are stopped.` })
+    } catch (x) { setMsg({ ok: false, text: x.message }) }
+  }
+  return (
+    <Card title="Your data">
+      <div className="mini" style={{ marginBottom: 10 }}>Your trades, bot settings and validations are stored only in this browser. Clearing browser data deletes them, so download a backup regularly. Backups never contain your Deriv login.</div>
+      <div className="row">
+        <Action onClick={save}>Download backup</Action>
+        <button className="btn" onClick={() => file.current.click()}>Restore backup</button>
+        <input ref={file} type="file" accept="application/json,.json" hidden onChange={restore} />
+        <Action className="btn bad" confirm="Delete signals, the activity log and balance history from this browser? Trades and bot settings are kept."
+          onClick={() => api('/data/clear-history', { method: 'POST' })} onDone={() => setMsg({ ok: true, text: 'History cleared.' })}>Clear old history</Action>
+      </div>
+      {msg && <div className={`alert ${msg.ok ? 'info' : 'err'}`} style={{ marginTop: 8 }}>{msg.text}</div>}
+    </Card>
   )
 }

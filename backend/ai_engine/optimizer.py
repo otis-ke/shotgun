@@ -22,7 +22,7 @@ from .memory import binomial_z, save_validation
 
 DEFAULT_BOTS: dict[str, dict] = {
     "trend": {"name": "Trend Following Bot", "strategy": "trend", "symbols": ["R_100"], "granularity": 300,
-              "contract": {"family": "rise_fall", "duration": 3, "duration_unit": "m"}},
+              "contract": {"family": "rise_fall", "duration": 5, "duration_unit": "m"}},
     "price_action": {"name": "Price Action Bot", "strategy": "price_action", "symbols": ["R_75"], "granularity": 300,
                      "contract": {"family": "rise_fall", "duration": 15, "duration_unit": "m"}},
     "scalping": {"name": "Scalping Bot", "strategy": "scalping", "symbols": ["1HZ100V"], "granularity": 60,

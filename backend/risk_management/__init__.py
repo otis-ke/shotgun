@@ -93,25 +93,33 @@ class RiskManager:
     def suspension(self) -> dict | None:
         s = db.kv_get(self._k("suspension"))
         if s and s.get("until") and s["until"] < time.time():
-            db.kv_set(self._k("suspension"), None)
+            self._clear_suspension(s)
             db.audit("risk", "trading suspension expired", user_id=self.uid)
             return None
         return s
 
-    def suspend(self, reason: str, minutes: float | None = None) -> None:
+    def _clear_suspension(self, s: dict | None) -> None:
+        """A served losing-streak cooldown starts a new streak; otherwise the old losses would suspend trading forever."""
+        if s and s.get("kind") == "streak":
+            db.kv_set(self._k("streak_from"), s["since"])
+        db.kv_set(self._k("suspension"), None)
+
+    def suspend(self, reason: str, minutes: float | None = None, kind: str | None = None) -> None:
         until = time.time() + minutes * 60 if minutes else None
         cur = self.suspension()
         if cur and cur.get("reason") == reason:
             return
-        db.kv_set(self._k("suspension"), {"reason": reason, "since": time.time(), "until": until})
+        db.kv_set(self._k("suspension"), {"reason": reason, "since": time.time(), "until": until, "kind": kind})
         db.audit("risk", f"TRADING SUSPENDED: {reason}", level="WARN", until=until, user_id=self.uid)
 
     def resume(self) -> None:
-        db.kv_set(self._k("suspension"), None)
+        self._clear_suspension(db.kv_get(self._k("suspension")))
         db.audit("risk", "trading suspension cleared by user", user_id=self.uid)
 
     def state(self, balance: float | None, loginid: str | None = None) -> dict:
         cfg = self.config()
+        suspension = self.suspension()  # first: an expired cooldown resets the losing streak counted below
+        streak_from = db.kv_get(self._k("streak_from")) or 0
         day0 = _utc_day_start()
         tr = db.trades
         closed_today = db.rows(db.select(tr.c.profit, tr.c.status).where(
@@ -121,7 +129,7 @@ class RiskManager:
                        .order_by(tr.c.sell_time.desc()).limit(max(20, cfg["max_consecutive_losses"] + 1)))
         consec = 0
         for t in last:
-            if t["status"] == "won":
+            if t["status"] == "won" or (t["sell_time"] or 0) <= streak_from:
                 break
             consec += 1
         open_t = db.rows(db.select(tr.c.symbol, tr.c.stake, tr.c.bot_id).where((tr.c.status == "open") & self._mine(tr)))
@@ -141,7 +149,7 @@ class RiskManager:
                 "peak_balance": peak, "drawdown_pct": round(dd, 3), "consecutive_losses": consec,
                 "open_trades": len(open_all), "exposure": exposure,
                 "exposure_pct": round(exposure / balance * 100, 3) if balance else None,
-                "trades_last_hour": n_hour, "suspension": self.suspension(), "limits": cfg}
+                "trades_last_hour": n_hour, "suspension": suspension, "limits": cfg}
 
     # ---------- decision ----------
     def size(self, balance: float, bot_max_stake: float | None = None) -> float:
@@ -170,7 +178,7 @@ class RiskManager:
             r.append("max drawdown reached")
         if st["consecutive_losses"] >= cfg["max_consecutive_losses"]:
             self.suspend(f"{st['consecutive_losses']} consecutive losses - cooldown",
-                         minutes=cfg["cooldown_minutes"])
+                         minutes=cfg["cooldown_minutes"], kind="streak")
             r.append("consecutive loss limit")
         tgt = cfg.get("daily_profit_target_pct")
         if tgt and st["daily_pnl_pct"] >= tgt:

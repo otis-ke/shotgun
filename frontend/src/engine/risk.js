@@ -9,9 +9,13 @@ export const DEFAULT_RISK = {
 const now = () => Date.now() / 1000
 export const utcDayStart = (ts = now()) => { const d = new Date(ts * 1000); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) / 1000 }
 const CLOSED = ['won', 'lost', 'sold']
+/** Rows belong to one Deriv account; rows saved before accounts were recorded count for every account. */
+export const forAccount = (loginid) => (r) => !r.loginid || !loginid || r.loginid === loginid
 
 export class RiskManager {
-  constructor(store) { this.store = store; this.reserved = new Map() }
+  /** loginid: the Deriv account these limits protect. Demo and real never share losses or suspensions. */
+  constructor(store, loginid = null) { this.store = store; this.loginid = loginid; this.reserved = new Map() }
+  key(name) { return `${name}:${this.loginid || 'default'}` }
 
   config() { return { ...DEFAULT_RISK, ...(this.store.kv('risk_config', {}) || {}) } }
 
@@ -20,6 +24,10 @@ export class RiskManager {
     if (bad.length) throw new Error(`unknown risk settings ${bad.join(', ')}`)
     for (const k of ['risk_pct_per_trade', 'max_daily_loss_pct', 'max_drawdown_pct', 'max_exposure_pct']) {
       if (changes[k] != null && !(changes[k] > 0 && changes[k] <= 100)) throw new Error(`${k} must be between 0 and 100`)
+    }
+    for (const [k, v] of Object.entries(changes)) {   // a blank or negative limit would silently stop every trade
+      if (v == null && ['fixed_stake', 'daily_profit_target_pct'].includes(k)) continue
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || (v === 0 && k !== 'min_balance')) throw new Error(`${k} must be a number above 0`)
     }
     if (changes.risk_pct_per_trade && changes.risk_pct_per_trade > 5) throw new Error('risk per trade above 5% is not allowed')
     const cfg = { ...this.config(), ...changes }
@@ -41,30 +49,38 @@ export class RiskManager {
   }
 
   suspension() {
-    const s = this.store.kv('suspension')
-    if (s?.until && s.until < now()) { this.store.setKv('suspension', null); this.store.audit('risk', 'trading suspension expired'); return null }
+    const s = this.store.kv(this.key('suspension'))
+    if (s?.until && s.until < now()) { this.clearSuspension(s); this.store.audit('risk', 'trading suspension expired'); return null }
     return s
   }
 
-  suspend(reason, minutes = null) {
+  /** A served losing-streak cooldown starts a new streak; otherwise the old losses would suspend trading forever. */
+  clearSuspension(s) {
+    if (s?.kind === 'streak') this.store.setKv(this.key('streak_from'), s.since)
+    this.store.setKv(this.key('suspension'), null)
+  }
+
+  suspend(reason, minutes = null, kind = null) {
     const cur = this.suspension()
     if (cur?.reason === reason) return
     const until = minutes ? now() + minutes * 60 : null
-    this.store.setKv('suspension', { reason, since: now(), until })
+    this.store.setKv(this.key('suspension'), { reason, since: now(), until, kind })
     this.store.audit('risk', `TRADING SUSPENDED: ${reason}`, { until }, 'WARN')
   }
 
-  resume() { this.store.setKv('suspension', null); this.store.audit('risk', 'trading suspension cleared by user') }
+  resume() { this.clearSuspension(this.store.kv(this.key('suspension'))); this.store.audit('risk', 'trading suspension cleared by user') }
 
   state(balance, loginid) {
-    const cfg = this.config(), day0 = utcDayStart(), trades = this.store.all('trades')
+    const suspension = this.suspension()   // first: an expired cooldown resets the losing streak counted below
+    const cfg = this.config(), day0 = utcDayStart(), mine = forAccount(loginid), trades = this.store.where('trades', mine)
     const closed = trades.filter((t) => CLOSED.includes(t.status)).sort((a, b) => (b.sell_time || 0) - (a.sell_time || 0))
     const dayPnl = Math.round(closed.filter((t) => t.sell_time >= day0).reduce((s, t) => s + (t.profit || 0), 0) * 100) / 100
+    const streakFrom = this.store.kv(this.key('streak_from'), 0)
     let consec = 0
-    for (const t of closed.slice(0, Math.max(20, cfg.max_consecutive_losses + 1))) { if (t.status === 'won') break; consec++ }
+    for (const t of closed.slice(0, Math.max(20, cfg.max_consecutive_losses + 1))) { if (t.status === 'won' || t.sell_time <= streakFrom) break; consec++ }
     const openAll = [...trades.filter((t) => t.status === 'open'), ...this.reserved.values()]
     const exposure = Math.round(openAll.reduce((s, t) => s + (t.stake || 0), 0) * 100) / 100
-    const nHour = this.store.all('orders').filter((o) => o.ts >= now() - 3600 && ['SENT', 'BOUGHT', 'UNKNOWN'].includes(o.status)).length
+    const nHour = this.store.where('orders', mine).filter((o) => o.ts >= now() - 3600 && ['SENT', 'BOUGHT', 'UNKNOWN'].includes(o.status)).length
     const dayStart = this.store.kv(`day_start:${loginid || 'default'}:${day0}`) || balance
     const peak = this.store.kv(`peak:${loginid || 'default'}`) || balance
     const dd = peak && balance != null ? ((peak - balance) / peak) * 100 : 0
@@ -72,7 +88,7 @@ export class RiskManager {
     return {
       balance, day_start_balance: dayStart, daily_pnl: dayPnl, daily_pnl_pct: dayStart ? r3((dayPnl / dayStart) * 100) : 0,
       peak_balance: peak, drawdown_pct: r3(dd), consecutive_losses: consec, open_trades: openAll.length, exposure,
-      exposure_pct: balance ? r3((exposure / balance) * 100) : null, trades_last_hour: nHour, suspension: this.suspension(), limits: cfg,
+      exposure_pct: balance ? r3((exposure / balance) * 100) : null, trades_last_hour: nHour, suspension, limits: cfg,
     }
   }
 
@@ -95,13 +111,13 @@ export class RiskManager {
     }
     if (st.drawdown_pct >= cfg.max_drawdown_pct) { this.suspend(`max drawdown ${cfg.max_drawdown_pct}% reached - manual review required`); r.push('max drawdown reached') }
     if (st.consecutive_losses >= cfg.max_consecutive_losses) {
-      this.suspend(`${st.consecutive_losses} consecutive losses - cooldown`, cfg.cooldown_minutes)
+      this.suspend(`${st.consecutive_losses} consecutive losses - cooldown`, cfg.cooldown_minutes, 'streak')
       r.push('consecutive loss limit')
     }
     const tgt = cfg.daily_profit_target_pct
     if (tgt && st.daily_pnl_pct >= tgt) r.push(`daily profit target ${tgt}% reached - done for today`)
     if (st.open_trades >= cfg.max_open_trades) r.push('max simultaneous trades reached')
-    const nSym = this.store.all('trades').filter((t) => t.status === 'open' && t.symbol === symbol).length +
+    const nSym = this.store.where('trades', forAccount(loginid)).filter((t) => t.status === 'open' && t.symbol === symbol).length +
       [...this.reserved.values()].filter((x) => x.symbol === symbol).length
     if (nSym >= cfg.max_open_per_symbol) r.push(`already have an open position on ${symbol}`)
     if (st.trades_last_hour >= cfg.max_trades_per_hour) r.push('max trades per hour reached')
