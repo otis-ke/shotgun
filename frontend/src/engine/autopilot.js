@@ -59,22 +59,36 @@ export const SETUPS = {
 const PARITY = ['any', 'after_even', 'after_odd', 'evens3', 'odds3', 'even_hot', 'even_cold'], HALF = ['any', 'low_digit', 'high_digit']
 const MOVES = ['any', 'up1', 'down1', 'up3', 'down3', 'stretched_up', 'stretched_down'], TREND = [...MOVES, 'dip', 'rally']
 const digits = (label, family, direction, digit, fair, payout, setups, win) =>
-  ({ label, src: 'ticks', group: 'digits', direction, fair, payout, setups, span: 1, win: (f, i) => win(f.digit[i + 1]), contract: { family, duration: 1, duration_unit: 't', ...(digit == null ? {} : { digit }) } })
+  ({ label, src: 'ticks', direction, fair, payout, setups, span: 1, win: (f, i) => win(f.digit[i + 1]), contract: { family, duration: 1, duration_unit: 't', ...(digit == null ? {} : { digit }) } })
 // Rise/Fall on ticks: Deriv enters on the next tick and settles N ticks later; an equal price loses.
-const move = (up) => ({ label: `${up ? 'Rise' : 'Fall'} 5 ticks`, src: 'ticks', group: 'moves', direction: up ? 'UP' : 'DOWN', fair: 0.5, payout: 0.916, setups: MOVES, span: 6,
+const move = (up) => ({ label: `${up ? 'Rise' : 'Fall'} 5 ticks`, src: 'ticks', direction: up ? 'UP' : 'DOWN', fair: 0.5, payout: 0.916, setups: MOVES, span: 6,
   win: (f, i) => (up ? f.prices[i + 6] > f.prices[i + 1] : f.prices[i + 6] < f.prices[i + 1]), contract: { family: 'rise_fall', duration: 5, duration_unit: 't' } })
-const bars = (up, b) => ({ label: `${up ? 'Rise' : 'Fall'} ${b * 5} min`, src: 'candles', group: 'price_action', direction: up ? 'UP' : 'DOWN', fair: 0.5, payout: 0.9, setups: TREND, span: b,
+const bars = (up, b) => ({ label: `${up ? 'Rise' : 'Fall'} ${b * 5} min`, src: 'candles', direction: up ? 'UP' : 'DOWN', fair: 0.5, payout: 0.9, setups: TREND, span: b,
   win: (f, i) => (f.epoch[i + b] - f.epoch[i] !== b * 300 ? null : up ? f.close[i + b] > f.open[i + 1] : f.close[i + b] < f.open[i + 1]), contract: { family: 'rise_fall', duration: b * 5, duration_unit: 'm' } })
 export const CONTRACTS = {
   even: digits('Even', 'digits_even_odd', 'UP', null, 0.5, 0.923, PARITY, (d) => d % 2 === 0),
   odd: digits('Odd', 'digits_even_odd', 'DOWN', null, 0.5, 0.923, PARITY, (d) => d % 2 === 1),
   over4: digits('Over 4', 'digits_over_under', 'UP', 4, 0.5, 0.923, HALF, (d) => d > 4),
   under5: digits('Under 5', 'digits_over_under', 'DOWN', 5, 0.5, 0.923, HALF, (d) => d < 5),
+  over0: digits('Over 0', 'digits_over_under', 'UP', 0, 0.9, 0.087, HALF, (d) => d > 0),
+  under9: digits('Under 9', 'digits_over_under', 'DOWN', 9, 0.9, 0.087, HALF, (d) => d < 9),
+  over2: digits('Over 2', 'digits_over_under', 'UP', 2, 0.7, 0.389, HALF, (d) => d > 2),
+  under7: digits('Under 7', 'digits_over_under', 'DOWN', 7, 0.7, 0.389, HALF, (d) => d < 7),
   over1: digits('Over 1', 'digits_over_under', 'UP', 1, 0.8, 0.22, HALF, (d) => d > 1),
   under8: digits('Under 8', 'digits_over_under', 'DOWN', 8, 0.8, 0.22, HALF, (d) => d < 8),
   rise5t: move(true), fall5t: move(false), rise5m: bars(true, 1), fall5m: bars(false, 1), rise15m: bars(true, 3), fall15m: bars(false, 3),
 }
-export const GROUPS = ['digits', 'moves', 'price_action']
+/** The bots. `tested`: flat-stake result per 100 staked on unseen ticks and candles, 26 Dec 2026 (docs/AUTOPILOT.md). `flat`: a win pays too little to recover a loss, so stakes never rise. */
+export const BOTS = {
+  low_cost: { name: 'Low-Cost Digits', tested: -1.2, contracts: ['over0', 'under9', 'over1', 'under8'], flat: true, about: 'Over 0/1 and Under 8/9. Wins 8 or 9 times in 10 for a small profit, on the contracts where Deriv keeps the least.' },
+  even_odd: { name: 'Even/Odd Reader', tested: -2.1, contracts: ['even', 'odd'], about: 'Reads digit runs and hot or cold evens, then picks the side.' },
+  over_under: { name: 'Over/Under', tested: -1.6, contracts: ['over4', 'under5', 'over2', 'under7'], about: 'Bets that the last digit lands high or low.' },
+  rise_fall: { name: 'Rise/Fall Sprint', tested: -3.5, contracts: ['rise5t', 'fall5t'], about: 'Momentum and stretched prices over 5 ticks.' },
+  price_action: { name: 'Price Action', tested: -7.2, contracts: ['rise5m', 'fall5m', 'rise15m', 'fall15m'], about: 'Trends, dips and reversals on 5-minute candles.' },
+  all: { name: 'Full Scanner', tested: -1.8, contracts: Object.keys(CONTRACTS), about: 'Every setup above, on every open market.' },
+}
+/** Deriv's cut per 1 staked if the digits or moves are random. */
+export const cost = (contract, payout) => 1 - CONTRACTS[contract].fair * (1 + payout)
 
 // ---------------- evidence ----------------
 const zOf = (w, n, be) => (n ? (w / n - be) / Math.sqrt((be * (1 - be)) / n) : 0)
@@ -141,16 +155,16 @@ export function ladder({ staking, base_stake: base, multiplier, max_steps: steps
 }
 
 export const DEFAULTS = {
-  groups: GROUPS, evidence: 'best', staking: 'martingale', multiplier: null, max_steps: 2,
+  bot: 'low_cost', evidence: 'best', staking: 'flat', multiplier: null, max_steps: 2,
   stake_pct: 0.2, take_profit_pct: 2, stop_loss_pct: 2, auto_restart: true,   // percent of the balance when a round starts
   max_trades: 1000, max_minutes: 480, rescan_minutes: 10,                    // trades and minutes cover the whole run
 }
-const MIN_STAKE = 0.35
+const MIN_STAKE = 1   // Deriv accepts 0.35, but rounds small payouts down to whole cents: its cut there was 5-6% instead of 2-4% (1HZ10V)
 const LIMITS = { stake_pct: [0.01, 2], multiplier: [1.1, 5], max_steps: [1, 5], take_profit_pct: [0.1, 50], stop_loss_pct: [0.1, 10], max_trades: [1, 5000], max_minutes: [1, 1440], rescan_minutes: [2, 120] }
 export function checkConfig(c) {
   const bad = (m) => { throw Object.assign(new Error(m), { status: 400 }) }
   for (const k of Object.keys(c)) if (!(k in DEFAULTS)) bad(`unknown autopilot setting ${k}`)
-  if (!Array.isArray(c.groups) || !c.groups.length || c.groups.some((g) => !GROUPS.includes(g))) bad('choose at least one kind of trade')
+  if (!Object.hasOwn(BOTS, c.bot)) bad('choose a bot')
   if (!['proven', 'best'].includes(c.evidence)) bad('evidence must be proven or best')
   if (!['flat', 'martingale'].includes(c.staking)) bad('staking must be flat or martingale')
   for (const [k, [lo, hi]] of Object.entries(LIMITS)) {
@@ -158,6 +172,7 @@ export function checkConfig(c) {
     if (typeof c[k] !== 'number' || !(c[k] >= lo && c[k] <= hi)) bad(`${k.replaceAll('_', ' ')} must be between ${lo} and ${hi}`)
   }
   for (const k of ['max_steps', 'max_trades']) if (!Number.isInteger(c[k])) bad(`${k.replaceAll('_', ' ')} must be a whole number`)
+  if (BOTS[c.bot].flat && c.staking !== 'flat') bad(`${BOTS[c.bot].name} uses flat stakes: its wins are too small to recover a loss by raising the stake`)
   if (typeof c.auto_restart !== 'boolean') bad('auto restart must be on or off')
   if (c.stake_pct >= c.stop_loss_pct) bad('the first stake must be smaller than the stop loss')
   return c
@@ -231,7 +246,7 @@ export class Autopilot {
 
   status() {
     const c = this.config(), b = this.board, r = this.running ? this.session.round : null
-    return { running: this.running, note: this.note, config: c, evidence: this.evidence(), real: this.real, scanning: this.scanning, session: this.session,
+    return { running: this.running, note: this.note, config: c, evidence: this.evidence(), real: this.real, scanning: this.scanning, bots: BOTS, session: this.session,
       plan: r ? { ...r.plan } : this.sizing(), watching: [...this.watching.keys()],
       board: b && { at: b.at, markets: b.markets, tested: b.tested, finalists: b.finalists, need: b.need, proven: b.proven,
         rules: b.rules.filter((x) => x.quoted).slice(0, 25).map((x) => ({ ...x, label: CONTRACTS[x.contract].label, setup_label: SETUPS[x.setup][0] })) } }
@@ -244,7 +259,8 @@ export class Autopilot {
     if (!ok) throw Object.assign(new Error(why), { status: 400 })
     if (this.real && this.store.kv('mode', 'demo') !== 'full') throw Object.assign(new Error('choose Full auto in Settings before running Autopilot on a real account'), { status: 400 })
     this.running = true
-    this.session = { started: now(), ended: null, pnl: 0, trades: 0, wins: 0, staked: 0, worst: 0, reason: null, last: null, round: null, rounds: [] }
+    this.payouts.clear()
+    this.session = { started: now(), ended: null, pnl: 0, trades: 0, wins: 0, staked: 0, worst: 0, reason: null, last: null, round: null, rounds: [], curve: [0], trail: [] }
     this.say('Autopilot started', true)
     const id = ++this.runId
     this.loop(id).catch((e) => { console.error('autopilot', e); if (id === this.runId) this.stop(`stopped after an error: ${e.message}`) })
@@ -295,11 +311,11 @@ export class Autopilot {
   }
 
   /** The contracts Deriv sells on this market right now, from its own catalogue. */
-  async sold(symbol, groups) {
+  async sold(symbol, wanted) {
     try { await patient(this.client, () => this.exe.contractsFor(symbol)) } catch (e) { if (e instanceof DerivError) return []; throw e }
     const out = []
-    for (const [cid, c] of Object.entries(CONTRACTS)) {
-      if (!groups.includes(c.group)) continue
+    for (const cid of wanted) {
+      const c = CONTRACTS[cid]
       const type = buildProposal(c.contract, c.direction, symbol, 1, 'USD').contract_type
       if (!(await this.exe.checkAvailable(symbol, type, c.contract))) out.push(cid)
     }
@@ -313,7 +329,7 @@ export class Autopilot {
 
   async scan() {
     if (this.scanning) return this.board
-    const { groups } = this.config(), id = this.runId
+    const wanted = BOTS[this.config().bot].contracts, id = this.runId
     this.scanning = { done: 0, total: 0 }
     try {
       const list = await this.markets(), queue = [...list], rules = []
@@ -321,7 +337,7 @@ export class Autopilot {
       const work = async () => {
         while (queue.length && id === this.runId) {
           const s = queue.shift()
-          const contracts = await this.sold(s.symbol, groups)
+          const contracts = await this.sold(s.symbol, wanted)
           for (const [src, pull] of [['ticks', 'pullTicks'], ['candles', 'pullCandles']]) {
             if (!contracts.some((x) => CONTRACTS[x].src === src)) continue
             try {
@@ -348,14 +364,14 @@ export class Autopilot {
   async requote(rules) {
     const top = new Set()
     for (const x of rules.filter((y) => y.z_picked >= 2).sort((a, b) => b.z_unseen - a.z_unseen).slice(0, 80).concat([...rules].sort((a, b) => b.ev - a.ev).slice(0, 40))) top.add(`${x.symbol}|${x.contract}`)
-    const id = this.runId
+    const id = this.runId, stake = this.sizing()?.base || 10   // cent rounding makes small stakes pay less, so quote the real one
     for (const k of [...top]) {   // one at a time: Deriv stops answering quotes sent in bursts
       if (id !== this.runId) return
       if (this.payouts.get(k)?.at > now() - 3600) continue
       const [symbol, cid] = k.split('|')
       try {
         await sleep(150)
-        this.payouts.set(k, { at: now(), payout: await patient(this.client, () => this.exe.quote(symbol, CONTRACTS[cid].contract, CONTRACTS[cid].direction)) })
+        this.payouts.set(k, { at: now(), payout: await patient(this.client, () => this.exe.quote(symbol, CONTRACTS[cid].contract, CONTRACTS[cid].direction, stake)) })
       } catch (e) {
         if (e instanceof DerivError && !/ratelimit/i.test(e.code || '')) this.payouts.set(k, { at: now(), payout: null })   // not offered here
       }
@@ -372,7 +388,10 @@ export class Autopilot {
   /** The rules worth waiting for now, best first, on at most WATCH markets. */
   picks() {
     const min = this.config().staking === 'martingale' ? MIN_RECOVERY_PAYOUT : 0
-    const pool = (this.board?.rules || []).filter((x) => x.payout >= min && this.payouts.get(`${x.symbol}|${x.contract}`)?.payout && (x.proven || this.evidence() === 'best'))
+    const sold = (this.board?.rules || []).filter((x) => x.payout >= min && this.payouts.get(`${x.symbol}|${x.contract}`)?.payout)
+    const cheapest = new Map()   // Deriv pays less for the same bet on some markets: an unproven setup only trades where its cut is lowest
+    for (const x of sold) cheapest.set(x.contract, Math.min(cheapest.get(x.contract) ?? 1, cost(x.contract, x.payout)))
+    const pool = sold.filter((x) => x.proven || (this.evidence() === 'best' && cost(x.contract, x.payout) <= cheapest.get(x.contract) + 0.003))
     const syms = new Set(), out = []
     for (const x of pool) { if (!syms.has(x.symbol) && syms.size >= WATCH) continue; syms.add(x.symbol); out.push(x); if (out.length >= 12) break }
     return out
@@ -506,6 +525,9 @@ export class Autopilot {
     r.trades++; r.pnl = +(r.pnl + profit).toFixed(2)
     if (profit > 0) { s.wins++; r.step = 0 } else r.step = r.step < steps.length - 1 ? r.step + 1 : 0
     s.last = { ts: now(), what, stake, profit }
+    s.trail = [s.last, ...s.trail].slice(0, 12)
+    s.curve.push(s.pnl)
+    if (s.curve.length > 400) s.curve = s.curve.filter((_, i) => i % 2 === 0 || i === s.curve.length - 1)
     if (id === this.runId) this.say(`${profit > 0 ? 'Won' : 'Lost'} ${Math.abs(profit).toFixed(2)} on ${what}`)
     this.bus.publish('autopilot', {})
   }

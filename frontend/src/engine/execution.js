@@ -82,8 +82,8 @@ export class ExecutionEngine {
   }
 
   /** Net profit per unit staked that Deriv currently pays for a contract. */
-  async quote(symbol, contract, direction) {
-    const q = await this.client.proposal(buildProposal(contract, direction, symbol, 10, this.client.health.currency || 'USD'))
+  async quote(symbol, contract, direction, stake = 10) {
+    const q = await this.client.proposal(buildProposal(contract, direction, symbol, stake, this.client.health.currency || 'USD'))
     return (+q.payout - +q.ask_price) / +q.ask_price
   }
 

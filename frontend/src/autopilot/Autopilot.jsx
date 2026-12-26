@@ -3,8 +3,16 @@ import { api, fmt } from '../api'
 import { useLive } from '../App'
 import { Action, Card, Kpi, pnlCls, useApi } from '../components'
 
-const GROUPS = [['digits', 'Digits', 'Even/Odd and Over/Under, 1 tick'], ['moves', 'Up & down', 'Rise/Fall over 5 ticks'], ['price_action', 'Price action', 'Trends, dips and reversals, 5-15 minutes']]
+const ICONS = { low_cost: '◎', even_odd: '½', over_under: '⇅', rise_fall: '↗', price_action: '▮', all: '✦' }
 const NUMBERS = [['take_profit_pct', 'Take profit (% of account)', 0.1], ['stop_loss_pct', 'Stop loss (% of account)', 0.1], ['stake_pct', 'First stake (% of account)', 0.05], ['max_trades', 'Whole run: max trades', 1], ['max_minutes', 'Whole run: max minutes', 5], ['rescan_minutes', 'Rescan every (min)', 1]]
+
+function Curve({ points, cur }) {
+  if (!points || points.length < 2) return <div className="empty">The profit line appears after the first trade.</div>
+  const lo = Math.min(0, ...points), hi = Math.max(0, ...points), h = hi - lo || 1, y = (v) => 4 + (1 - (v - lo) / h) * 112, x = (i) => (i / (points.length - 1)) * 600
+  const line = points.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' '), up = points.at(-1) >= 0
+  return <svg className={`curve ${up ? 'up' : 'down'}`} viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label={`Session profit ${fmt.money(points.at(-1), cur)}`}>
+    <line x1="0" x2="600" y1={y(0)} y2={y(0)} /><polygon points={`0,${y(0)} ${line} 600,${y(0)}`} /><polyline points={line} /></svg>
+}
 
 export default function Autopilot() {
   const { subscribe, status } = useLive()
@@ -16,7 +24,7 @@ export default function Autopilot() {
   if (!a || !f) return <div className="muted">Loading…</div>
   const s = a.session, b = a.board, cur = status?.currency || 'USD', locked = a.running
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
-  const toggle = (g) => setF({ ...f, groups: f.groups.includes(g) ? f.groups.filter((x) => x !== g) : [...f.groups, g] })
+  const bot = a.bots[f.bot], pick = (id) => setF({ ...f, bot: id, staking: a.bots[id].flat ? 'flat' : f.staking })
   const save = () => api('/autopilot', { method: 'PUT', body: { ...f, ...Object.fromEntries([...NUMBERS.map(([k]) => k), 'max_steps'].map((k) => [k, +f[k]])), multiplier: f.multiplier === '' ? null : +f.multiplier } })
   const start = async () => {
     await save()
@@ -26,10 +34,12 @@ export default function Autopilot() {
   const p = a.plan, r = s?.round, sum = p?.ladder.reduce((x, y) => x + y, 0)
   return (
     <>
-      <div className="row between"><h1>Autopilot</h1>
+      <div className="row between"><h1>Autopilot <span className="muted">{bot.name}</span></h1>
         <span className="row">{!a.running ? <Action className="btn primary" onClick={start} onDone={reload}>Start Autopilot</Action>
           : <Action className="btn bad" onClick={() => api('/autopilot/stop', { method: 'POST' })} onDone={reload}>Stop</Action>}</span></div>
       <div className={`alert ${a.running ? 'info' : 'warn'}`} role="status">{a.note}{a.scanning && ` (${a.scanning.done}/${a.scanning.total || '…'} markets)`}</div>
+      <div className="picker" role="radiogroup" aria-label="Choose a bot">{Object.entries(a.bots).map(([id, x]) =>
+        <button key={id} role="radio" aria-checked={f.bot === id} disabled={locked} className={`pick ${f.bot === id ? 'on' : ''}`} onClick={() => pick(id)}><i aria-hidden="true">{ICONS[id]}</i><b>{x.name}</b><span>{x.about}</span><em>Backtest: {x.tested.toFixed(1)} per 100 bet</em></button>)}</div>
       <div className="kpis">
         <Kpi label="Session profit" value={fmt.money(s?.pnl ?? 0, cur)} cls={pnlCls(s?.pnl)} />
         <Kpi label="Trades" value={s?.trades ?? 0} />
@@ -42,9 +52,9 @@ export default function Autopilot() {
       </div>
 
       <div className="grid g2">
-        <Card title="What it trades">
-          {GROUPS.map(([g, l, d]) => <label key={g} className="row" style={{ gap: 8, marginBottom: 8, flexWrap: 'nowrap' }}>
-            <input type="checkbox" disabled={locked} checked={f.groups.includes(g)} onChange={() => toggle(g)} /><span><b>{l}</b> <span className="mini">{d}</span></span></label>)}
+        <Card title="This session">
+          <Curve points={s?.curve} cur={cur} />
+          <div className="trail">{(s?.trail || []).map((t) => <div key={t.ts} className="row between"><span>{t.what}</span><span className={`mono ${pnlCls(t.profit)}`}>{t.profit > 0 ? '+' : ''}{t.profit.toFixed(2)}</span></div>)}</div>
           <label className="f" style={{ marginTop: 6 }}>When to trade
             <select disabled={locked || a.real} value={a.real ? 'proven' : f.evidence} onChange={set('evidence')}>
               <option value="proven">Only when an edge is proven (safest)</option>
@@ -54,11 +64,11 @@ export default function Autopilot() {
         </Card>
         <Card title="Money and risk">
           <div className="form">{NUMBERS.map(([k, l, step]) => <label key={k} className="f">{l}<input type="number" step={step} disabled={locked} value={f[k]} onChange={set(k)} /></label>)}
-            <label className="f">After a loss<select disabled={locked} value={f.staking} onChange={set('staking')}><option value="martingale">Martingale (raise stake)</option><option value="flat">Keep stake the same</option></select></label>
+            <label className="f">After a loss<select disabled={locked} value={f.staking} onChange={set('staking')} title={bot.flat ? 'This bot always uses flat stakes' : ''}><option value="martingale" disabled={bot.flat}>Martingale (raise stake)</option><option value="flat">Keep stake the same</option></select></label>
             {f.staking === 'martingale' && <><label className="f">Max raises in a row<input type="number" min="1" max="5" disabled={locked} value={f.max_steps} onChange={set('max_steps')} /></label>
               <label className="f">Multiply by<input type="number" step="0.1" placeholder="auto" disabled={locked} value={f.multiplier} onChange={set('multiplier')} /></label></>}</div>
           <label className="row" style={{ gap: 8, marginTop: 10, flexWrap: 'nowrap' }}><input type="checkbox" disabled={locked} checked={f.auto_restart} onChange={(e) => setF({ ...f, auto_restart: e.target.checked })} /><span>After take profit or stop loss, rescan and start the next round</span></label>
-          <div className="mini" style={{ margin: '10px 0' }}>{!p ? '' : p.problem ? <b className="down">Cannot trade: {p.problem}. </b> : <>At a balance of {fmt.money(p.balance, cur)}: take profit {fmt.money(p.take_profit, cur)}, stop loss {fmt.money(p.stop_loss, cur)}, stakes <span className="mono">{p.ladder.map((x) => x.toFixed(2)).join(' → ')}</span> (a full losing run costs {sum.toFixed(2)}). </>}Martingale wins small amounts often and loses a large one now and then; it does not change the average result. There is no cooldown after losses. Your daily loss and drawdown limits in Settings end the run.</div>
+          <div className="mini" style={{ margin: '10px 0' }}>{!p ? '' : p.problem ? <b className="down">Cannot trade: {p.problem}. </b> : <>At a balance of {fmt.money(p.balance, cur)}: take profit {fmt.money(p.take_profit, cur)}, stop loss {fmt.money(p.stop_loss, cur)}, stakes <span className="mono">{p.ladder.map((x) => x.toFixed(2)).join(' → ')}</span> (a full losing run costs {sum.toFixed(2)}). </>}{f.staking === 'martingale' && 'Martingale wins small amounts often and loses a large one now and then; it does not change the average result. '}There is no cooldown after losses. Your daily loss and drawdown limits in Settings end the run.</div>
           <Action disabled={locked} onClick={save} onDone={reload}>Save</Action>
         </Card>
       </div>

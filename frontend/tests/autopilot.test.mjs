@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Autopilot, checkConfig, critical, DEFAULTS, ladder, measure, plan, rank, tickFeatures } from '../src/engine/autopilot.js'
+import { analyse, unevenness } from '../src/engine/digits.js'
 import { settle } from '../src/engine/paper.js'
 import { DEFAULT_RISK, RiskManager } from '../src/engine/risk.js'
 import { Store } from '../src/engine/store.js'
@@ -35,7 +36,7 @@ test('critical z matches the normal distribution', () => {
 })
 
 test('martingale recovers losses, is bounded, and must fit the stop loss', () => {
-  const c = { ...DEFAULTS, base_stake: 1, max_steps: 3 }, l = ladder(c, 0.92)
+  const c = { ...DEFAULTS, staking: 'martingale', base_stake: 1, max_steps: 3 }, l = ladder(c, 0.92)
   assert.equal(l.length, 4)
   l.forEach((x, i) => { const lost = l.slice(0, i).reduce((a, b) => a + b, 0); assert.ok(x * 0.92 - lost >= 0.9199) })   // a win at any step nets the first profit
   assert.deepEqual(ladder({ ...c, staking: 'flat' }, 0.92), [1])
@@ -46,13 +47,13 @@ test('martingale recovers losses, is bounded, and must fit the stop loss', () =>
 })
 
 test('a round is sized from the balance and always fits its limits', () => {
-  const wide = { ...DEFAULT_RISK, max_stake: 500 }, p = plan(DEFAULTS, 10000, wide)
+  const M = { ...DEFAULTS, bot: 'all', staking: 'martingale' }, wide = { ...DEFAULT_RISK, max_stake: 500 }, p = plan(M, 10000, wide)
   assert.deepEqual([p.base, p.take_profit, p.stop_loss, p.steps], [20, 200, 200, 2])
-  assert.equal(plan(DEFAULTS, 100, wide).steps, 1)            // small account: fewer raises
-  assert.match(plan(DEFAULTS, 10, wide).problem, /too small/)
-  assert.match(plan(DEFAULTS, 1000, wide, 0.1).problem, /daily loss/)
+  assert.equal(plan(M, 200, wide).steps, 1); assert.equal(plan(M, 100, wide).steps, 0)            // small account: fewer raises
+  assert.match(plan(M, 10, wide).problem, /too small/)
+  assert.match(plan(M, 1000, wide, 0.1).problem, /daily loss/)
   for (const bal of [18, 50, 137, 1000, 25000]) for (const max_steps of [1, 3, 5]) for (const stop_loss_pct of [2, 5, 10]) for (const room of [Infinity, bal * 0.01]) {
-    const q = plan({ ...DEFAULTS, max_steps, stop_loss_pct }, bal, DEFAULT_RISK, room)
+    const q = plan({ ...M, max_steps, stop_loss_pct }, bal, DEFAULT_RISK, room)
     if (q.problem) continue
     assert.ok(q.ladder.reduce((a, b) => a + b, 0) <= Math.min(bal * stop_loss_pct / 100, room) + 1e-9)
     assert.ok(q.ladder.at(-1) <= Math.min(DEFAULT_RISK.max_stake, bal * DEFAULT_RISK.max_exposure_pct / 100) + 1e-9)
@@ -63,7 +64,7 @@ test('a round is sized from the balance and always fits its limits', () => {
 function rig(outcome, cfg, { virtual = true, limits = {} } = {}) {
   const store = new Store(`ap${Math.random()}`), risk = new RiskManager(store, 'A'), stakes = []
   risk.updateConfig({ max_consecutive_losses: 1000, max_trades_per_hour: 100000, max_daily_loss_pct: 100, max_drawdown_pct: 100, max_exposure_pct: 100, max_stake: 1000, ...limits })
-  store.setKv('autopilot_config', { ...DEFAULTS, evidence: 'best', stake_pct: 0.1, ...cfg })
+  store.setKv('autopilot_config', { ...DEFAULTS, bot: 'all', staking: 'martingale', evidence: 'best', stake_pct: 0.1, ...cfg })
   let bal = 1000
   risk.recordBalance(bal, 'A')
   const exe = { tradingPermission: () => [true, ''], unresolvedOrders: () => [], pollOpen: async () => {}, execute: async (r) => {
@@ -76,7 +77,7 @@ function rig(outcome, cfg, { virtual = true, limits = {} } = {}) {
   const client = { account: { balance: bal }, health: { authorized: true, is_virtual: virtual, loginid: 'A' }, unsubscribe: async () => {} }
   const a = new Autopilot({ client, exe, store, risk, bus: { publish() {} } })
   const rule = { id: 'x', symbol: 'R_100', contract: 'even', setup: 'any', payout: 0.92, ev: 0, proven: false }
-  a.running = true; a.runId = 1; a.session = { started: Date.now() / 1000, pnl: 0, trades: 0, wins: 0, staked: 0, worst: 0, round: null, rounds: [] }
+  a.running = true; a.runId = 1; a.session = { started: Date.now() / 1000, pnl: 0, trades: 0, wins: 0, staked: 0, worst: 0, round: null, rounds: [], curve: [0], trail: [] }
   let scans = 0
   a.scan = async () => { scans++; a.board = { rules: [rule], markets: 1, tested: 1 } }; a.picks = () => [rule]; a.watch = async () => {}; a.entry = () => rule
   return { a, stakes, store, risk, scans: () => scans, play: () => a.loop(1) }   // the real loop, with the market replaced
@@ -143,4 +144,27 @@ test('practice contracts settle by Deriv rules', () => {
   assert.equal(settle(c('CALL', 9), t, 0), null)           // not finished
   assert.equal(settle(c('CALL', 1, { duration_unit: 'm' }), t, 150), null)
   assert.equal(settle(c('CALL', 1, { duration_unit: 'm' }), t, 161).won, true)
+})
+
+test('digit analysis: counts, runs, cost, and no false confidence on random digits', () => {
+  const r = rng(3), fair = Array.from({ length: 1000 }, () => Math.floor(r() * 10)), a = analyse(fair, { even: 0.953, odd: 0.953, over1: 0.232 })
+  assert.equal(a.counts.reduce((x, y) => x + y, 0), 1000); assert.equal(a.score.made, 500)
+  assert.ok(a.uneven_p > 0.01 && a.score.right > 200 && a.score.right < 300)
+  assert.ok(Math.abs(a.rows.find((x) => x.id === 'over1').cost - 0.0144) < 1e-6)
+  assert.equal(analyse([1, 2, 4, 6, 8]).run.length, 4)
+  assert.ok(Math.abs(unevenness([120, 80, 110, 90, 100, 100, 100, 100, 100, 100]) - 0.35) < 0.01)   // chi-square 10 on 9 degrees of freedom
+  assert.ok(unevenness([300, 78, 78, 78, 78, 78, 78, 78, 77, 77]) < 1e-6)
+  const alt = analyse(Array.from({ length: 1000 }, (_, i) => i % 2))   // perfectly predictable
+  assert.equal(alt.score.right, 500); assert.equal(alt.prediction.side, 'even'); assert.ok(alt.prediction.chance > 0.7)
+})
+
+test('unproven setups trade only on the markets where Deriv keeps least; the low-cost bot never raises stakes', () => {
+  const { a } = rig(() => true, {}), rule = (symbol, payout) => ({ symbol, contract: 'over1', setup: 'any', payout, proven: false })
+  delete a.picks
+  a.config = () => ({ ...DEFAULTS })
+  a.board = { rules: [rule('R_100', 0.22), rule('R_10', 0.232), rule('JD25', 0.232)] }
+  for (const x of a.board.rules) a.payouts.set(`${x.symbol}|over1`, { payout: x.payout })
+  assert.deepEqual(a.picks().map((x) => x.symbol), ['R_10', 'JD25'])
+  assert.throws(() => checkConfig({ ...DEFAULTS, bot: 'low_cost', staking: 'martingale' }), /flat/)
+  assert.throws(() => checkConfig({ ...DEFAULTS, bot: 'nope' }), /choose a bot/)
 })

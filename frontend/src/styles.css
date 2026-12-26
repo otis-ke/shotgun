@@ -107,3 +107,29 @@ pre { white-space: pre-wrap; word-break: break-word; font: 12px var(--mono); mar
   display: flex; gap: 12px; align-items: center; padding: 12px 16px; border-radius: 10px; font-size: 13px;
   background: var(--panel-2); border: 1px solid var(--line-2); box-shadow: 0 8px 30px rgba(0,0,0,.45); }
 .cookie-notice span { flex: 1; }
+
+/* Autopilot and Digit Analyser */
+.picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; } @media (max-width: 760px) { .picker { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.pick { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+.pick:hover:not(:disabled) { border-color: var(--accent); }
+.pick:disabled { cursor: default; } .pick:disabled:not(.on) { opacity: .45; }
+.pick.on { border-color: var(--accent); background: rgba(76,156,255,.1); }
+.pick i { font: 600 18px var(--mono); color: var(--accent); }
+.pick span { font-size: 12px; color: var(--muted); flex: 1; } .pick em { font: 12px var(--mono); color: var(--warn); margin-top: 4px; }
+.curve { width: 100%; height: 150px; display: block; color: var(--up); } .curve.down { color: var(--down); }
+.curve polyline { fill: none; stroke: currentColor; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.curve polygon { fill: currentColor; opacity: .12; } .curve line { stroke: var(--line-2); stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+.trail { margin: 10px 0; font-size: 12px; color: var(--muted); max-height: 150px; overflow: auto; } .trail .row { padding: 3px 0; border-bottom: 1px solid var(--line); flex-wrap: nowrap; }
+.tickprice { font: 600 20px var(--mono); color: var(--muted); } .tickprice b { color: #fff; background: var(--accent); border-radius: 5px; padding: 0 5px; margin-left: 2px; }
+.rings { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.ring { position: relative; text-align: center; padding-bottom: 4px; border-radius: 10px; border: 1px solid transparent; }
+.ring svg { width: 100%; max-width: 76px; } .ring circle { fill: none; stroke: var(--line); stroke-width: 6; }
+.ring .arc { stroke: var(--accent); transition: stroke-dasharray .3s; } .ring.hi .arc { stroke: var(--up); } .ring.lo .arc { stroke: var(--down); }
+.ring b { position: absolute; left: 0; right: 0; top: 23px; font: 600 20px var(--mono); } .ring span { display: block; font: 11px var(--mono); color: var(--muted); }
+.ring.now { background: var(--panel-2); border-color: var(--warn); }
+.split { display: flex; margin: 14px 0 10px; border-radius: 6px; overflow: hidden; } .split i { font: 600 12px var(--mono); padding: 5px 8px; background: rgba(76,156,255,.3); white-space: nowrap; } .split i:last-child { flex: 1; text-align: right; background: rgba(123,97,255,.3); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; } .chips span { width: 22px; height: 22px; border-radius: 5px; display: grid; place-items: center; font: 600 12px var(--mono); }
+.chips .even { background: rgba(76,156,255,.25); } .chips .odd { background: rgba(123,97,255,.3); } .chips .won { background: rgba(34,195,142,.2); color: var(--up); } .chips .lost { background: rgba(240,80,110,.18); color: var(--down); }
+.chips.ok { margin: 12px 0 0; }
+.predict { display: flex; align-items: baseline; justify-content: space-between; padding: 14px 16px; border-radius: 10px; background: rgba(76,156,255,.18); } .predict.odd { background: rgba(123,97,255,.22); } .predict b { font: 700 30px var(--mono); }
+.meter { position: relative; height: 8px; border-radius: 4px; background: var(--panel-2); margin: 12px 0 8px; } .meter i { display: block; height: 100%; border-radius: 4px; background: var(--accent); transition: width .3s; } .meter em { position: absolute; top: -4px; width: 2px; height: 16px; background: var(--warn); }

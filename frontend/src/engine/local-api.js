@@ -8,6 +8,7 @@ import { DerivClient, listAccounts, otpUrl, PUBLIC_WS_URL, REST_URL } from './de
 import { ExecutionEngine } from './execution.js'
 import { computeAll } from './indicators.js'
 import { Autopilot } from './autopilot.js'
+import { DigitFeed } from './digits.js'
 import { JOBS } from './jobs.js'
 import { PAPER_ACCOUNT, PaperClient } from './paper.js'
 import { forAccount, RiskManager } from './risk.js'
@@ -82,6 +83,7 @@ class Runtime {
     this.exe = new ExecutionEngine(this.client, this.store, this.risk, this.memory, bus)
     this.bots = new BotManager({ client: this.client, feed: this.feed, exe: this.exe, store: this.store, configs: this.configs, memory: this.memory, bus })
     this.autopilot = new Autopilot({ client: this.client, exe: this.exe, store: this.store, risk: this.risk, bus })
+    this.digits = new DigitFeed({ client: this.client, exe: this.exe, bus })
     this.watched = new Map()
     this.history = new Map()
   }
@@ -426,6 +428,8 @@ on('POST', '/bots/:id/deploy/:ver', async ({ p }) => {
   const r = await rt(); bot(r, p.id); r.configs.deploy(p.id, +p.ver); await r.bots.restartBot(p.id); return r.bots.status(p.id)
 })
 
+on('GET', '/digits', async () => (await rt()).digits.status())
+on('PUT', '/digits', async ({ body }) => { const r = await rt(); try { await r.digits.watch(body.symbol || null) } catch (e) { fail(400, e.message) } return r.digits.status() })
 on('GET', '/autopilot', async () => (await rt()).autopilot.status())
 on('PUT', '/autopilot', async ({ body }) => (await rt()).autopilot.configure(body))
 on('POST', '/autopilot/start', async () => { const r = await rt(); r.autopilot.start(); return r.autopilot.status() })

@@ -5,7 +5,7 @@ setup to appear and trades it. Code: `frontend/src/engine/autopilot.js`; practic
 
 ## How it decides
 1. **Scan**: recent ticks and 5-minute candles for each open market. History accumulates while it runs.
-2. **Measure**: Even/Odd, Over/Under, Rise/Fall (ticks) and price action (5-15 min), each with several entry setups.
+2. **Measure**: the chosen bot's contracts, each with several entry setups.
    The oldest 60% of data picks a setup, the newest 40% checks it.
 3. **Quote**: Deriv's live payout replaces the assumed one. A setup Deriv does not quote is never tradable or proven.
 4. **Prove**: z >= 2 on the older data, then a Bonferroni-corrected 95% test on the newer data that is never
@@ -14,6 +14,32 @@ setup to appear and trades it. Code: `frontend/src/engine/autopilot.js`; practic
 
 Real accounts trade **proven** setups only, need the typed real-money authorization and Full auto mode. Demo and
 practice accounts may also trade the best-ranked unproven setups.
+
+## Bots and Deriv's cut
+A bot is a set of contracts (`BOTS`). Deriv's cut differs by contract, market and stake, and it is the only part of the
+result that can be chosen. Quotes of 26 December 2026, stake 10:
+
+| Contract | Volatility 10, Jump 25 | Volatility 100, 1HZ100V |
+|---|---|---|
+| Over 0, Under 9, Over 1, Under 8 | 1.4% | 2.2-2.4% |
+| Over 2, Under 7 | 1.7% | 2.8% |
+| Even, Odd, Over 4, Under 5 | 2.4% | 3.9% |
+| Matches | 10.7% | 16.7% |
+
+At the 0.35 minimum stake the cut on 1HZ10V is 5-6%, so Autopilot never stakes less than 1. Unproven setups trade only on markets within
+0.3 points of the lowest cut for that contract. Setups picked on the oldest 60%, traded on the newest 40%:
+
+| Bot (flat stake) | Win rate | Result per 1 staked (standard error) | 200-trade sessions in profit |
+|---|---|---|---|
+| Low-Cost Digits (default) | 90.1% | -0.012 (0.001) | 31% |
+| Over/Under | 61.4% | -0.016 (0.002) | 37% |
+| Full Scanner | 54.1% | -0.018 (0.005) | 38% |
+| Even/Odd Reader | 50.1% | -0.021 (0.005) | 37% |
+| Rise/Fall Sprint | 50.0% | -0.035 (0.008) | 30% |
+| Price Action | 46.3% | -0.072 (0.013) | 4% |
+
+No bot is profitable. Low-Cost Digits loses most slowly for the money it stakes. **Digit Analyser** (`engine/digits.js`) shows one
+market's digits live, predicts even or odd for the next tick from earlier ticks only, and scores its last 500 predictions.
 
 ## Staking
 Autopilot trades in rounds. When a round starts, its first stake (0.2%), take profit (2%) and stop loss (2%) are computed
