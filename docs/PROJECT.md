@@ -118,3 +118,4 @@ data. On real accounts a signal needs calibrated, positive expected value.
 - `docs/TESTING.md` — test suite and the mock Deriv server
 - `docs/DEPLOYMENT.md` — VPS/Docker, TLS, backups, PostgreSQL, recovery
 - `docs/ARCHITECTURE.md` — module map and data flow
+- `docs/AUTOPILOT.md` — market scanner, staking and the evidence behind it

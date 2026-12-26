@@ -81,6 +81,12 @@ export class ExecutionEngine {
     return data
   }
 
+  /** Net profit per unit staked that Deriv currently pays for a contract. */
+  async quote(symbol, contract, direction) {
+    const q = await this.client.proposal(buildProposal(contract, direction, symbol, 10, this.client.health.currency || 'USD'))
+    return (+q.payout - +q.ask_price) / +q.ask_price
+  }
+
   async checkAvailable(symbol, type, spec) {
     const avail = ((await this.contractsFor(symbol)).available || []).filter((c) => c.contract_type === type)
     if (!avail.length) return `${type} not offered on ${symbol}`

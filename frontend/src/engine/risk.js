@@ -1,5 +1,6 @@
 // Global risk manager (port of backend/risk_management). Every order from every bot passes `check`.
-// Stake is a fixed fraction of balance and never depends on past outcomes -> martingale is impossible.
+// Bot stakes are a fixed fraction of balance and never depend on past outcomes. Autopilot and manual trades
+// choose their own stake (Autopilot may use bounded martingale), but every limit here still applies to them.
 export const DEFAULT_RISK = {
   risk_pct_per_trade: 1.0, fixed_stake: null, min_stake: 0.35, max_stake: 50.0, max_daily_loss_pct: 3.0,
   max_drawdown_pct: 10.0, max_consecutive_losses: 3, cooldown_minutes: 60, max_open_trades: 3, max_open_per_symbol: 1,

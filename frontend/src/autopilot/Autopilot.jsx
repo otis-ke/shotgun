@@ -1,0 +1,72 @@
+import { useEffect, useState } from 'react'
+import { api, fmt } from '../api'
+import { useLive } from '../App'
+import { Action, Card, Kpi, pnlCls, useApi } from '../components'
+
+const GROUPS = [['digits', 'Digits', 'Even/Odd and Over/Under, 1 tick'], ['moves', 'Up & down', 'Rise/Fall over 5 ticks'], ['price_action', 'Price action', 'Trends, dips and reversals, 5-15 minutes']]
+const NUMBERS = [['base_stake', 'First stake', 0.01], ['take_profit', 'Stop when up by', 1], ['stop_loss', 'Stop when down by', 1], ['max_trades', 'Max trades', 1], ['max_minutes', 'Max minutes', 5], ['rescan_minutes', 'Rescan every (min)', 1]]
+
+export default function Autopilot() {
+  const { subscribe, status } = useLive()
+  const [a, reload, err] = useApi('/autopilot', [], 3000)
+  const [f, setF] = useState(null)
+  useEffect(() => { let t = 0; return subscribe((m) => { if (m.type === 'autopilot' && Date.now() - t > 700) { t = Date.now(); reload() } }) }, [subscribe, reload])
+  useEffect(() => { if (a && !f) setF({ ...a.config, multiplier: a.config.multiplier ?? '' }) }, [a, f])
+  if (err) return <div className="alert err">{err}</div>
+  if (!a || !f) return <div className="muted">Loading…</div>
+  const s = a.session, b = a.board, cur = status?.currency || 'USD', locked = a.running
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  const toggle = (g) => setF({ ...f, groups: f.groups.includes(g) ? f.groups.filter((x) => x !== g) : [...f.groups, g] })
+  const save = () => api('/autopilot', { method: 'PUT', body: { ...f, ...Object.fromEntries([...NUMBERS.map(([k]) => k), 'max_steps'].map((k) => [k, +f[k]])), multiplier: f.multiplier === '' ? null : +f.multiplier } })
+  const start = async () => {
+    await save()
+    if (a.real && !window.confirm(`REAL MONEY: let Autopilot trade ${status.health.loginid}? It can lose up to ${f.stop_loss} ${cur} this session.`)) return
+    await api('/autopilot/start', { method: 'POST' })
+  }
+  const sum = a.ladder.reduce((x, y) => x + y, 0)
+  return (
+    <>
+      <div className="row between"><h1>Autopilot</h1>
+        <span className="row">{!a.running ? <Action className="btn primary" onClick={start} onDone={reload}>Start Autopilot</Action>
+          : <Action className="btn bad" onClick={() => api('/autopilot/stop', { method: 'POST' })} onDone={reload}>Stop</Action>}</span></div>
+      <div className={`alert ${a.running ? 'info' : 'warn'}`} role="status">{a.note}{a.scanning && ` (${a.scanning.done}/${a.scanning.total || '…'} markets)`}</div>
+      <div className="kpis">
+        <Kpi label="Session profit" value={fmt.money(s?.pnl ?? 0, cur)} cls={pnlCls(s?.pnl)} />
+        <Kpi label="Trades" value={s?.trades ?? 0} />
+        <Kpi label="Win rate" value={s?.trades ? fmt.pct(s.wins / s.trades) : '—'} />
+        <Kpi label="Profit per 1 staked" value={s?.staked ? fmt.num(s.pnl / s.staked, 3) : '—'} cls={pnlCls(s?.pnl)} />
+        <Kpi label="Lowest point" value={fmt.money(s?.worst ?? 0, cur)} cls="down" />
+        <Kpi label="Proven edges found" value={b ? b.proven : '—'} cls={b?.proven ? 'up' : ''} />
+      </div>
+
+      <div className="grid g2">
+        <Card title="What it trades">
+          {GROUPS.map(([g, l, d]) => <label key={g} className="row" style={{ gap: 8, marginBottom: 8, flexWrap: 'nowrap' }}>
+            <input type="checkbox" disabled={locked} checked={f.groups.includes(g)} onChange={() => toggle(g)} /><span><b>{l}</b> <span className="mini">{d}</span></span></label>)}
+          <label className="f" style={{ marginTop: 6 }}>When to trade
+            <select disabled={locked || a.real} value={a.real ? 'proven' : f.evidence} onChange={set('evidence')}>
+              <option value="proven">Only when an edge is proven (safest)</option>
+              <option value="best">Best-ranked setups, even if unproven (demo and practice only)</option>
+            </select></label>
+          <div className="mini" style={{ marginTop: 8 }}>{a.real ? 'Real money trades proven edges only.' : f.evidence === 'best' ? 'Unproven setups are expected to lose slowly to Deriv\'s margin. Use this to watch Autopilot work, not to judge profit.' : 'If nothing is proven, Autopilot keeps scanning and does not trade.'}</div>
+        </Card>
+        <Card title="Money and risk">
+          <div className="form">{NUMBERS.map(([k, l, step]) => <label key={k} className="f">{l}<input type="number" step={step} disabled={locked} value={f[k]} onChange={set(k)} /></label>)}
+            <label className="f">After a loss<select disabled={locked} value={f.staking} onChange={set('staking')}><option value="martingale">Martingale (raise stake)</option><option value="flat">Keep stake the same</option></select></label>
+            {f.staking === 'martingale' && <><label className="f">Max raises in a row<input type="number" min="1" max="5" disabled={locked} value={f.max_steps} onChange={set('max_steps')} /></label>
+              <label className="f">Multiply by<input type="number" step="0.1" placeholder="auto" disabled={locked} value={f.multiplier} onChange={set('multiplier')} /></label></>}</div>
+          <div className="mini" style={{ margin: '10px 0' }}>Saved stakes: <span className="mono">{a.ladder.map((x) => x.toFixed(2)).join(' → ')}</span>. A full losing run costs {sum.toFixed(2)}. Martingale wins small amounts often and loses a large one now and then; it does not change the average result. Your limits in Settings also apply.</div>
+          <Action disabled={locked} onClick={save} onDone={reload}>Save</Action>
+        </Card>
+      </div>
+
+      <Card title={b ? `Market ranking: ${b.tested.toLocaleString()} setups on ${b.markets} markets, ${fmt.ago(b.at)}` : 'Market ranking'}>
+        {!b ? <div className="empty">Start Autopilot to scan every open market.</div> : <>
+          <div className="mini" style={{ marginBottom: 8 }}>{!b.finalists ? 'No setup beat Deriv\'s margin clearly enough on older data to be a candidate.' : `Setups that looked good on older data: ${b.finalists}. Confirmed on newer data: ${b.proven}.`}</div>
+          <div className="scroll"><table><thead><tr><th>Market</th><th>Trade</th><th>Setup</th><th className="num">Tested trades</th><th className="num">Win rate</th><th className="num">On newer data</th><th className="num">Needed</th><th className="num">Expected per 1</th><th>Edge</th></tr></thead>
+            <tbody>{b.rules.map((x) => <tr key={x.id}><td className="mono">{x.symbol}</td><td>{x.label}</td><td className="mini">{x.setup_label}</td><td className="num">{x.trades.toLocaleString()}</td><td className="num">{fmt.pct(x.win_rate)}</td>
+              <td className="num">{fmt.pct(x.unseen_win_rate)}</td><td className="num">{fmt.pct(x.breakeven)}</td><td className={`num ${pnlCls(x.ev)}`}>{fmt.num(x.ev, 3)}</td><td><span className={`badge ${x.proven ? 'up' : ''}`}>{x.proven ? 'proven' : 'unproven'}</span></td></tr>)}</tbody></table></div></>}
+      </Card>
+    </>
+  )
+}

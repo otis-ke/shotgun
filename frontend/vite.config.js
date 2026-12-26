@@ -27,6 +27,7 @@ export default defineConfig({
     react(),
     isStatic && {
       name: 'static-csp',
+      apply: 'build',   // the dev server needs an inline script that this policy would block (blank page)
       transformIndexHtml: (html) => html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${csp}" />\n    <meta name="referrer" content="no-referrer" />`),
     },
   ],

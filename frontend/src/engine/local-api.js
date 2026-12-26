@@ -7,7 +7,9 @@ import { analyze } from './analysis.js'
 import { DerivClient, listAccounts, otpUrl, PUBLIC_WS_URL, REST_URL } from './deriv.js'
 import { ExecutionEngine } from './execution.js'
 import { computeAll } from './indicators.js'
+import { Autopilot } from './autopilot.js'
 import { JOBS } from './jobs.js'
+import { PAPER_ACCOUNT, PaperClient } from './paper.js'
 import { forAccount, RiskManager } from './risk.js'
 import { frameFromCandles } from './series.js'
 import { getItem, setItem, Store } from './store.js'
@@ -20,6 +22,7 @@ export const CONFIG = {
   supportEmail: env.VITE_SUPPORT_EMAIL || '',
   appId: env.VITE_DERIV_APP_ID || '',
   restUrl: env.VITE_DERIV_REST_URL || REST_URL,
+  publicWsUrl: env.VITE_DERIV_PUBLIC_WS_URL || PUBLIC_WS_URL,
   signupUrl: 'https://deriv.com/signup/',
   affiliate: env.VITE_DERIV_AFFILIATE_TOKEN || '',
 }
@@ -70,13 +73,15 @@ class Runtime {
     this.sess = sess
     this.store = new Store(sess.uid)
     const id = sess.app_id || oauthAppId()
-    this.client = new DerivClient(() => otpUrl(acct.token, id, acct.loginid, CONFIG.restUrl), { account: acct })
+    this.client = sess.paper ? new PaperClient(this.store, CONFIG.publicWsUrl)
+      : new DerivClient(() => otpUrl(acct.token, id, acct.loginid, CONFIG.restUrl), { account: acct })
     this.feed = new MarketFeed(this.client)
     this.risk = new RiskManager(this.store, acct.loginid)
     this.memory = new PerformanceMemory(this.store)
     this.configs = new Configs(this.store)
     this.exe = new ExecutionEngine(this.client, this.store, this.risk, this.memory, bus)
     this.bots = new BotManager({ client: this.client, feed: this.feed, exe: this.exe, store: this.store, configs: this.configs, memory: this.memory, bus })
+    this.autopilot = new Autopilot({ client: this.client, exe: this.exe, store: this.store, risk: this.risk, bus })
     this.watched = new Map()
     this.history = new Map()
   }
@@ -95,6 +100,7 @@ class Runtime {
 
   stop() {
     clearInterval(this.timer)
+    this.autopilot.stop('stopped because the session ended')
     for (const [b, rt] of Object.entries(this.bots.rt)) if (rt.running) this.bots.stopBot(b, false).catch(() => {})
     this.client.stop()
   }
@@ -239,6 +245,16 @@ on('POST', '/auth/deriv', async ({ body }) => {
   return { token: 'browser-session', user: publicUser(s) }
 })
 
+// Practice account: live Deriv prices and payouts, pretend money, no login needed.
+on('POST', '/auth/practice', () => {
+  const s = { uid: 'practice', email: '', fullname: 'Practice', created_at: now(), paper: true, active_loginid: PAPER_ACCOUNT.loginid, accounts: [PAPER_ACCOUNT] }
+  signOutLocal()
+  const st = new Store(s.uid)   // pretend money: pause less, so there is something to watch and measure
+  if (!st.kv('risk_config')) st.setKv('risk_config', { max_trades_per_hour: 300, cooldown_minutes: 2 })
+  setItem(SESSION, s)
+  return { token: 'browser-session', user: publicUser(s) }
+})
+
 on('GET', '/auth/me', () => { const s = session(); if (!s) fail(401, 'not signed in'); return publicUser(s) })
 
 on('POST', '/auth/logout', async ({ query }) => {
@@ -256,6 +272,7 @@ on('POST', '/account/switch', async ({ body }) => {
   if (!s.accounts.some((a) => a.loginid === body.loginid)) fail(400, `account ${body.loginid} not linked`)
   await rt()   // only the tab that runs the engine may switch accounts
   if (runtime && Object.values(runtime.bots.rt).some((x) => x.running)) fail(400, 'stop all bots before switching account')
+  if (runtime?.autopilot.running) fail(400, 'stop Autopilot before switching account')
   setItem(SESSION, { ...s, active_loginid: body.loginid })
   new Store(s.uid).audit('security', `active account switched to ${body.loginid}`)
   const r = await rt()
@@ -267,7 +284,7 @@ on('GET', '/status', async () => {
   return { user: publicUser(r.sess), health: c.health, mode: r.bots.mode(), emergency_stop: r.store.kv('global_stop'),
     suspension: r.risk.suspension(), real_authorization: r.store.kv('real_trading_authorization'),
     trading_permission: r.exe.tradingPermission(), balance: c.account.balance ?? null, currency: c.health.currency,
-    session_expires_at: r.sess.expires_at ?? null, unresolved_orders: r.exe.unresolvedOrders().length, market_feed: c.health.connected }
+    practice: !!r.sess.paper, autopilot: r.autopilot.running, session_expires_at: r.sess.expires_at ?? null, unresolved_orders: r.exe.unresolvedOrders().length, market_feed: c.health.connected }
 })
 
 on('POST', '/deriv/authorize-real', async ({ body }) => {
@@ -408,6 +425,11 @@ on('POST', '/bots/:id/deploy/:ver', async ({ p }) => {
   const r = await rt(); bot(r, p.id); r.configs.deploy(p.id, +p.ver); await r.bots.restartBot(p.id); return r.bots.status(p.id)
 })
 
+on('GET', '/autopilot', async () => (await rt()).autopilot.status())
+on('PUT', '/autopilot', async ({ body }) => (await rt()).autopilot.configure(body))
+on('POST', '/autopilot/start', async () => { const r = await rt(); r.autopilot.start(); return r.autopilot.status() })
+on('POST', '/autopilot/stop', async () => { const r = await rt(); r.autopilot.stop(); return r.autopilot.status() })
+
 on('GET', '/signals', async ({ query }) => {
   const r = await rt(), st = query.get('status'), b = query.get('bot_id'), n = Math.min(+(query.get('limit') || 100), 1000)
   return r.store.where('signals', (s) => (!st || s.status === st) && (!b || s.bot_id === b)).slice(-n).reverse()
@@ -454,7 +476,7 @@ on('POST', '/risk/reset-peak', async () => {
 
 on('GET', '/mode', async () => ({ mode: (await rt()).bots.mode() }))
 on('PUT', '/mode', async ({ body }) => ({ mode: (await rt()).bots.setMode(body.mode) }))
-on('POST', '/emergency-stop', async () => (await rt()).bots.emergencyStop('dashboard'))
+on('POST', '/emergency-stop', async () => { const r = await rt(); r.autopilot.stop('stopped by the emergency stop'); return r.bots.emergencyStop('dashboard') })
 on('DELETE', '/emergency-stop', async () => { (await rt()).bots.clearEmergencyStop(); return { ok: true } })
 
 on('POST', '/backtest', async ({ body }) => {
@@ -507,7 +529,7 @@ on('POST', '/data/import', async ({ body }) => {
   if (body.user !== r.sess.uid) fail(400, 'this backup belongs to a different Deriv login')
   if (TABLES.some((t) => body.data[t] != null && !(Array.isArray(body.data[t]) && body.data[t].every((x) => x && typeof x === 'object')))) fail(400, 'this backup file is damaged')
   if (!body.data.bot_configs?.length) fail(400, 'this backup file is damaged')
-  if (Object.values(r.bots.rt).some((x) => x.running)) fail(400, 'stop all bots before restoring a backup')
+  if (r.autopilot.running || Object.values(r.bots.rt).some((x) => x.running)) fail(400, 'stop all bots before restoring a backup')
   if (r.exe.openTrades().length || r.exe.unresolvedOrders().length) fail(400, 'wait for open trades to finish before restoring a backup')
   const now_ = r.store.dump(), data = Object.fromEntries(Object.entries(body.data).filter(([k]) => !NEVER_RESTORED.includes(k)))
   for (const k of Object.keys(now_)) if (NEVER_RESTORED.includes(k) || k.startsWith('kv:suspension:')) data[k] = now_[k]

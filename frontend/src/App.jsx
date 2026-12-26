@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react'
-import { api, connectEvents, session, fmt } from './api'
+import { api, connectEvents, session, fmt, STATIC } from './api'
 import Dashboard from './dashboard/Dashboard'
+import Autopilot from './autopilot/Autopilot'
 import Bots from './bots/Bots'
 import Charts from './charts/Charts'
 import Analytics from './analytics/Analytics'
@@ -17,7 +18,7 @@ const Live = createContext(null)
 export const useLive = () => useContext(Live)
 
 const PAGES = [
-  ['dashboard', 'Dashboard', Dashboard], ['bots', 'Bot Center', Bots], ['signals', 'Signals', Signals],
+  ['dashboard', 'Dashboard', Dashboard], ...(STATIC ? [['autopilot', 'Autopilot', Autopilot]] : []), ['bots', 'Bot Center', Bots], ['signals', 'Signals', Signals],
   ['charts', 'Charts & Analysis', Charts], ['backtest', 'Backtesting', Backtest], ['analytics', 'Analytics', Analytics],
   ['history', 'Trade History', History], ['logs', 'Activity Log', Logs], ['settings', 'Settings', Settings],
   ['admin', 'Admin', Admin, true],
@@ -108,6 +109,7 @@ function Login({ site, onDone }) {
             <a className="btn" style={{ textAlign: 'center', textDecoration: 'none' }} href={site?.signup_url} target="_blank" rel="noreferrer">Create a free Deriv account</a>
           </>}
         </>}
+        {isStatic && !busy && <button className="btn" onClick={() => api('/auth/practice', { method: 'POST' }).then((r) => done(r, false)).catch(failed)}>Try it with practice money (live prices, no login)</button>}
         {err && <div className="alert err">{err}</div>}
         <div className="mini">Trading involves risk; automated strategies can lose money. Start on a demo account. {site?.brand} is an independent application and is not operated by Deriv.</div>
         <PolicyLinks />
@@ -201,6 +203,8 @@ export default function App() {
             <span className="mono">{fmt.money(status?.balance, status?.currency)}</span>
             <span className="badge active">MODE: {status?.mode?.toUpperCase() || '—'}</span>
             {!wsUp && <span className="badge pending">live feed reconnecting</span>}
+            {status?.practice && <span className="badge up">PRACTICE MONEY</span>}
+            {status?.autopilot && <span className="badge running">AUTOPILOT ON</span>}
             {status?.suspension && <span className="badge down">SUSPENDED: {status.suspension.reason}</span>}
             {status?.unresolved_orders > 0 && <span className="badge pending">{status.unresolved_orders} order(s) reconciling</span>}
             {h?.authorized && !h?.is_virtual && <span className="badge down">REAL MONEY</span>}

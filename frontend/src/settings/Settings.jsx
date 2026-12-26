@@ -84,7 +84,7 @@ export default function Settings() {
         {!rf ? 'Loading…' : <>
           <div className="form">{RISK.map(([k, l, step]) => (
             <label key={k} className="f">{l}<input type="number" step={step} value={rf[k] ?? ''} placeholder={['fixed_stake', 'daily_profit_target_pct'].includes(k) ? 'off' : 'required'} onChange={(e) => setRf({ ...rf, [k]: e.target.value })} /></label>))}</div>
-          <div className="mini" style={{ margin: '8px 0' }}>Stake is a fixed fraction of the current balance and never increases after a loss — martingale and loss-chasing are impossible by design. Risk per trade is capped at 5%.</div>
+          <div className="mini" style={{ margin: '8px 0' }}>Bot stakes are a fixed fraction of the current balance and never increase after a loss. Only Autopilot can raise its stake (martingale), within its own stop loss and every limit here. Risk per trade is capped at 5%.</div>
           <div className="row">
             <Action className="btn primary" onClick={() => api('/risk', { method: 'PUT', body: Object.fromEntries(Object.entries(rf).map(([k, v]) => [k, v === '' ? null : +v])) })}
               onDone={() => { setRiskMsg('Saved'); reloadRisk() }}>Save risk settings</Action>

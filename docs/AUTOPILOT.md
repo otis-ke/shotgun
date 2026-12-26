@@ -1,0 +1,58 @@
+# Autopilot
+
+Autopilot scans every open Deriv market, ranks setups by expected value at Deriv's quoted payout, waits for the
+setup to appear and trades it. Code: `frontend/src/engine/autopilot.js`; practice account: `frontend/src/engine/paper.js`.
+
+## How it decides
+1. **Scan**: recent ticks and 5-minute candles for each open market. History accumulates while it runs.
+2. **Measure**: Even/Odd, Over/Under, Rise/Fall (ticks) and price action (5-15 min), each with several entry setups.
+   The oldest 60% of data picks a setup, the newest 40% checks it.
+3. **Quote**: Deriv's live payout replaces the assumed one. A setup Deriv does not quote is never tradable or proven.
+4. **Prove**: z >= 2 on the older data, then a Bonferroni-corrected 95% test on the newer data that is never
+   looser than z >= 4, because repeated scans give luck repeated chances.
+5. **Trade**: one position at a time through the normal execution path, so every limit in Settings applies.
+
+Real accounts trade **proven** setups only, need the typed real-money authorization and Full auto mode. Demo and
+practice accounts may also trade the best-ranked unproven setups.
+
+## Staking
+Flat, or martingale with 1-5 raises. A losing run must fit inside the session stop loss, a stake never exceeds what is
+left of it, and the ladder resets after its last step. Martingale skips payouts below 0.8. The profit target, stop loss, trade count and time limit end a session.
+
+## Evidence (26 December 2026, public Deriv feed)
+About 1.4 million ticks and 5-minute candles for every market. 3,534 market/setup combinations had a real quote and enough trades.
+
+| Test | Result |
+|---|---|
+| Average result of betting blindly, per 1 staked | -0.02 to -0.06 by contract type (Matches -0.17) |
+| Setups passing on older data (177 expected if bets were fair) | 4 |
+| Of those, statistically confirmed on newer data | 0 |
+
+Martingale, 4,000 simulated Even/Odd sessions per row on the recorded ticks (payout 1.953):
+
+| Plan | Sessions reaching target | Average session |
+|---|---|---|
+| Flat 1, target +20, stop -20 | 27% | -8.73 |
+| 2 raises, +20 / -20 | 41% | -3.32 |
+| 4 raises, +20 / -40 | 61% | -2.94 |
+| 5 raises, +50 / -100 | 57% | -13.58 |
+| 5 raises, +10 / -100 | 88% | -2.81 |
+
+Martingale changes how often a session wins, not the average, which stays at about -0.02 per 1 staked.
+
+Some markets look unbeatable because their last digit hardly moves (Jump 100, Step Index). Deriv does not sell digit
+contracts there, which is why step 3 exists.
+
+Live practice sessions, live prices and quotes, martingale with 2 raises:
+
+| Session | Trades | Won | Staked | Result | Per 1 staked |
+|---|---|---|---|---|---|
+| 7.5 minutes, 49 markets | 200 | 110 (55%) | 338.30 | -6.87 | -0.020 |
+
+It won more trades than the 51.2% needed and still lost, because the raised stakes lost more than their share. No setup was proven.
+One session is too short to measure an average; the tables above do that.
+
+## Limits
+- Forex, stock indices and metals were closed during the test, so their payouts were not measured. Autopilot scans them when open.
+- The practice account settles from the public tick feed. Deriv's own settlement decides real contracts.
+- Autopilot stops when the tab closes. It does not restart by itself.

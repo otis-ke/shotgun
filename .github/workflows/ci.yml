@@ -57,7 +57,7 @@ jobs:
       - name: JS engine matches Python + end-to-end against mock Deriv
         env:
           PYTHON: python
-        run: node --test frontend/tests/parity.test.mjs frontend/tests/engine.test.mjs frontend/tests/risk.test.mjs
+        run: node --test frontend/tests/parity.test.mjs frontend/tests/engine.test.mjs frontend/tests/risk.test.mjs frontend/tests/autopilot.test.mjs
 
   secrets:
     runs-on: ubuntu-latest

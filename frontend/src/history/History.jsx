@@ -23,7 +23,7 @@ export default function History() {
       {tab === 'trades' && (
         <Card right={<div className="row">
           <select value={status} onChange={(e) => setStatus(e.target.value)}><option value="">all statuses</option>{['open', 'won', 'lost'].map((s) => <option key={s}>{s}</option>)}</select>
-          <select value={bot} onChange={(e) => setBot(e.target.value)}><option value="">all bots</option>{['trend', 'price_action', 'scalping', 'reversal', 'breakout', 'volatility', 'smart_ai', 'external'].map((s) => <option key={s}>{s}</option>)}</select>
+          <select value={bot} onChange={(e) => setBot(e.target.value)}><option value="">all bots</option>{['trend', 'price_action', 'scalping', 'reversal', 'breakout', 'volatility', 'smart_ai', 'autopilot', 'manual', 'external'].map((s) => <option key={s}>{s}</option>)}</select>
           <button className="btn" onClick={exportCsv} disabled={!trades?.length}>Export CSV</button></div>}>
           <div className="scroll" style={{ maxHeight: 640 }}><table><thead><tr><th>Opened</th><th>Contract</th><th>Bot</th><th>Market</th><th>Type</th><th>Side</th><th className="num">Stake</th><th className="num">Payout</th><th className="num">P/L</th><th>Status</th><th className="num">Conf.</th><th>Regime</th><th>Acct</th></tr></thead>
             <tbody>{(trades || []).map((t) => (
