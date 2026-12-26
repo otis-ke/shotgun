@@ -108,3 +108,20 @@ point -151. That is luck of a short run, not evidence of an edge.
 - Forex, stock indices and metals were closed during the test, so their payouts were not measured. Autopilot scans them when open.
 - The practice account settles from the public tick feed. Deriv's own settlement decides real contracts.
 - Autopilot stops when the tab closes, and does not start by itself when the tab is opened again.
+
+## Real markets test (26 Dec 2026): nothing passed
+
+Rules were fixed before the results: choose on the oldest 60% (z ≥ 2 after cost), test once on the newest 40%, and pass only if profitable after cost and significant after correcting for the number of finalists.
+
+| Data | Markets | Setups | Simulated trades | Finalists | Profitable on newer data | Passed |
+|---|---|---|---|---|---|---|
+| Deriv hourly, 1 year | 31 (25 forex, 4 metals, 2 crypto) | 3,032 | 3,573,173 | 9 | 3 | **0** |
+| ECB daily rates, 27 years | 17 forex | 874 | 1,954,391 | 10 | 5 | **0** |
+
+- Strategies: follow, fade, moving averages, breakouts, RSI, always up/down; time of day on the hourly data only.
+- Costs: Bitcoin 0.034% and Ethereum 0.066% are Deriv's quoted multiplier commissions. Forex and metals were closed, so 0.01% is an assumption, not a quote.
+- The best newer-data win rate among Deriv finalists was 52.5%. Higher rates (up to 67%) appear only when picking after seeing the results.
+- Control: the same script found an edge planted in artificial prices and passed nothing on random prices.
+- Not tested: news, stock indices, holds under an hour, stop-loss/take-profit exits and overnight costs.
+
+Script: `docs/research/real-markets-backtest.mjs` (expects downloaded prices in `fx/` and `ecb/`).
