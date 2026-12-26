@@ -193,6 +193,29 @@ export function plan(c, balance, limits, dayRoom = Infinity) {
   return { ...out, problem: `the balance of ${balance.toFixed(2)} is too small: the smallest stake is ${floor.toFixed(2)} and the stop loss is only ${out.stop_loss.toFixed(2)}` }
 }
 
+/** plan() for the connected account, inside what is left of today's loss limit. */
+export function accountPlan(c, client, risk) {
+  const balance = client.account?.balance
+  if (balance == null) return null
+  const limits = risk.config(), st = risk.state(balance, client.health.loginid)
+  return plan(c, balance, limits, cents((st.day_start_balance * limits.max_daily_loss_pct) / 100 + st.daily_pnl))
+}
+
+/** Wait until an execute() result is settled, reconciling first if its outcome is unknown. null: nothing was bought. */
+export async function settled(exe, store, res) {
+  let cid = res.contract_id
+  if (!res.ok) {
+    if (res.status !== 'UNKNOWN') return null
+    await waitFor(() => !exe.unresolvedOrders().length, 180000, 1000)
+    const o = store.where('orders', (y) => y.coid === res.coid)[0]
+    if (o?.status !== 'BOUGHT') return null
+    cid = o.contract_id
+  }
+  const row = () => store.where('trades', (t) => t.contract_id === cid)[0]
+  for (let k = 0; row()?.status === 'open'; k++) { await sleep(250); if (k % 20 === 19) await exe.pollOpen() }   // even after Stop: the result still counts
+  return row()
+}
+
 // ---------------- the trader ----------------
 const MIN_RECOVERY_PAYOUT = 0.8   // recovering a loss on a smaller payout needs huge stakes
 const TICKS_KEPT = 50000, WATCH = 6, SCAN_PARALLEL = 4
@@ -221,12 +244,7 @@ export class Autopilot {
     return { ...DEFAULTS, ...Object.fromEntries(saved) }
   }
   /** The next round's amounts at the current balance, inside what is left of today's loss limit. */
-  sizing() {
-    const balance = this.client.account?.balance
-    if (balance == null) return null
-    const limits = this.risk.config(), st = this.risk.state(balance, this.client.health.loginid)
-    return plan(this.config(), balance, limits, cents((st.day_start_balance * limits.max_daily_loss_pct) / 100 + st.daily_pnl))
-  }
+  sizing() { return accountPlan(this.config(), this.client, this.risk) }
   configure(changes) {
     if (this.running) throw Object.assign(new Error('stop Autopilot before changing its settings'), { status: 400 })
     const cfg = checkConfig({ ...this.config(), ...changes })
@@ -254,6 +272,7 @@ export class Autopilot {
 
   start() {
     if (this.running) return
+    if (this.busy?.()) throw Object.assign(new Error('stop the Digit Analyser bot first: one bot at a time'), { status: 400 })
     checkConfig(this.config())
     const [ok, why] = this.exe.tradingPermission()
     if (!ok) throw Object.assign(new Error(why), { status: 400 })
@@ -513,14 +532,10 @@ export class Autopilot {
       this.refused = no
       if (res.status === 'RISK_REJECTED' && r.step) r.step = 0   // the risk manager outranks the recovery ladder
       if (res.status !== 'UNKNOWN') { await sleep(res.status === 'RISK_REJECTED' ? 15000 : 2000); return }
-      await waitFor(() => !this.exe.unresolvedOrders().length, 180000, 1000)   // reconcile first, then count the trade if it exists
-      const o = this.store.where('orders', (y) => y.coid === res.coid)[0]
-      if (o?.status !== 'BOUGHT') return
-      res.contract_id = o.contract_id
     }
-    const row = () => this.store.where('trades', (t) => t.contract_id === res.contract_id)[0]
-    for (let k = 0; row()?.status === 'open'; k++) { await sleep(250); if (k % 20 === 19) await this.exe.pollOpen() }   // even after Stop: the result still counts
-    const t = row(), profit = t?.profit || 0
+    const t = await settled(this.exe, this.store, res)
+    if (!t) return
+    const profit = t.profit || 0
     s.trades++; s.staked = +(s.staked + stake).toFixed(2); s.pnl = +(s.pnl + profit).toFixed(2); s.worst = Math.min(s.worst, s.pnl)
     r.trades++; r.pnl = +(r.pnl + profit).toFixed(2)
     if (profit > 0) { s.wins++; r.step = 0 } else r.step = r.step < steps.length - 1 ? r.step + 1 : 0

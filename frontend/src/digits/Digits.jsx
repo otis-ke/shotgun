@@ -1,9 +1,52 @@
 import { useEffect, useState } from 'react'
 import { api, fmt } from '../api'
 import { useLive } from '../App'
-import { Card, Kpi, useApi } from '../components'
+import { Action, Card, Curve, Kpi, pnlCls, useApi } from '../components'
 
 const pct = (x, d = 1) => (x == null ? '—' : `${(x * 100).toFixed(d)}%`)
+
+const NUMBERS = [['stake_pct', 'Stake (% of account)', 0.05], ['take_profit_pct', 'Take profit (%)', 0.1], ['stop_loss_pct', 'Stop loss (%)', 0.1], ['max_trades', 'Max trades', 1]]
+const TESTED = { smart: -1.3, safe: -1.3, parity: -2.1, half: -2.5 }   // per 100 bet, 66,348 ticks of Volatility 10 and 10 (1s), 26 Dec 2026, docs/AUTOPILOT.md
+
+/** Run/Stop, strategy, the bet it would place now, and results. */
+function Trader({ d, reload, cur }) {
+  const b = d.bot, s = b.session, x = d.pick, p = b.plan, on = b.running
+  const [f, setF] = useState(b.config)
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  const save = () => api('/digits/bot', { method: 'PUT', body: { ...f, ...Object.fromEntries(NUMBERS.map(([k]) => [k, +f[k]])) } })
+  const choose = async (k) => { const next = { ...f, strategy: k }; setF(next); await api('/digits/bot', { method: 'PUT', body: { strategy: k } }).catch(() => {}); reload() }
+  const run = async () => { await save(); await api('/digits/start', { method: 'POST' }) }
+  const r = s?.round, tp = s?.rounds.filter((y) => y.result === 'tp').length, sl = s?.rounds.filter((y) => y.result === 'sl').length
+  return (
+    <div className={`card trader ${on ? 'live' : ''}`}>
+      <div className="runbar">
+        {on ? <Action className="btn bad big" onClick={() => api('/digits/stop', { method: 'POST' })} onDone={reload}>■ Stop</Action>
+          : <Action className="btn go big" disabled={b.real} onClick={run} onDone={reload}>▶ Run</Action>}
+        <div className="runnote" role="status"><b>{on ? 'Trading' : 'Stopped'}</b><span>{b.real ? 'Practice and demo accounts only. Switch account to run this bot.' : b.note}</span></div>
+        <div className="bignum"><span>Profit</span><b className={pnlCls(s?.pnl)}>{fmt.money(s?.pnl ?? 0, cur)}</b></div>
+      </div>
+      <div className="picker four" role="radiogroup" aria-label="Strategy">{Object.entries(b.strategies).map(([k, y]) =>
+        <button key={k} role="radio" aria-checked={f.strategy === k} disabled={on} className={`pick ${f.strategy === k ? 'on' : ''}`} onClick={() => choose(k)}><b>{y.name}</b><span>{y.about}</span><em>Backtest: {TESTED[k].toFixed(1)} per 100 bet</em></button>)}</div>
+      <div className="grid g2" style={{ marginTop: 14 }}>
+        <div>
+          <div className="betnow"><div><span>{s?.placing ? 'Trade open' : 'Best bet now'}</span><b>{s?.placing?.label || x?.label || 'Reading payouts…'}</b></div>
+            {x && <div className="betnums"><span>Cautious estimate <b>{pct(x.chance)}</b></span><span>Needs <b>{pct(x.need)}</b></span><span>Win pays <b>{fmt.num(x.payout, 2)}</b> per 1</span></div>}</div>
+          {x && <div className="wins">{d.counts.map((_, i) => <i key={i} className={x.wins_on.includes(i) ? 'w' : ''}>{i}</i>)}<span>green digits win</span></div>}
+          <div className="form" style={{ marginTop: 12 }}>{NUMBERS.map(([k, l, step]) => <label key={k} className="f">{l}<input type="number" step={step} disabled={on} value={f[k]} onChange={set(k)} /></label>)}</div>
+          <label className="row check"><input type="checkbox" disabled={on} checked={f.auto_restart} onChange={(e) => setF({ ...f, auto_restart: e.target.checked })} /><span>After take profit or stop loss, start the next round</span></label>
+          {p && <div className="mini">{p.problem ? <b className="down">Cannot trade: {p.problem}.</b> : `Saved settings: stake ${fmt.money(p.base, cur)}, take profit ${fmt.money(p.take_profit, cur)}, stop loss ${fmt.money(p.stop_loss, cur)}.`}</div>}
+        </div>
+        <div>
+          <div className="kpis three"><Kpi label="Trades" value={s?.trades ?? 0} /><Kpi label="Win rate" value={s?.trades ? pct(s.wins / s.trades) : '—'} />
+            <Kpi label="Rounds won / lost" value={s ? `${tp} / ${sl}` : '—'} /></div>
+          {r && <div className="mini" style={{ marginTop: 8 }}>Round {r.n}: <b className={pnlCls(r.pnl)}>{fmt.money(r.pnl, cur)}</b>, stops at +{r.plan.take_profit} or −{r.plan.stop_loss}</div>}
+          <Curve points={s?.curve} cur={cur} />
+          <div className="trail">{(s?.trail || []).map((t) => <div key={t.id} className="row between"><span>{t.label}{t.digit != null && <> → digit <b>{t.digit}</b></>}</span><span className={`mono ${pnlCls(t.profit)}`}>{t.profit > 0 ? '+' : ''}{t.profit.toFixed(2)}</span></div>)}</div>
+        </div>
+      </div>
+    </div>
+  )
+}
 
 function Ring({ digit, share, current, best, worst }) {
   const r = 30, c = 2 * Math.PI * r, fill = Math.min(1, share / 0.2)   // a full ring is 20%, twice the fair share
@@ -16,28 +59,32 @@ function Ring({ digit, share, current, best, worst }) {
 }
 
 export default function Digits() {
-  const { subscribe } = useLive()
+  const { subscribe, status } = useLive()
   const [symbols] = useApi('/markets/symbols')
-  const [symbol, setSymbol] = useState('R_10')
+  const [symbol, setSymbol] = useState(null)
   const [d, setD] = useState(null)
   const [err, setErr] = useState(null)
+  const [rev, setRev] = useState(0)
+  useEffect(() => { api('/digits').then((x) => setSymbol(x.symbol || 'R_10')).catch((e) => setErr(e.message)) }, [])   // a running bot keeps its market
   useEffect(() => {
+    if (!symbol) return
     let on = true, last = 0
     const pull = () => api('/digits').then((x) => on && x.symbol === symbol && setD(x)).catch(() => {})
-    setD(null); setErr(null)
+    setErr(null)
     api('/digits', { method: 'PUT', body: { symbol } }).then(pull).catch((e) => on && setErr(e.message))
     const off = subscribe((m) => { if (m.type === 'digits' && Date.now() - last > 400) { last = Date.now(); pull() } })
     return () => { on = false; off() }
-  }, [symbol, subscribe])
+  }, [symbol, subscribe, rev])
   useEffect(() => () => { api('/digits', { method: 'PUT', body: { symbol: null } }).catch(() => {}) }, [])
   const list = (symbols || []).filter((s) => /^(R_|1HZ|JD|RD)/.test(s.symbol))
   const p = d?.prediction, hi = d?.counts && Math.max(...d.counts), lo = d?.counts && Math.min(...d.counts)
   return (
     <>
       <div className="row between"><h1>Digit Analyser</h1>
-        <label className="row">Market <select value={symbol} onChange={(e) => setSymbol(e.target.value)}>{(list.length ? list : [{ symbol, name: symbol }]).map((s) => <option key={s.symbol} value={s.symbol}>{s.name}</option>)}</select></label></div>
+        <label className="row">Market <select value={symbol || ''} disabled={d?.bot.running} onChange={(e) => { setD(null); setSymbol(e.target.value) }}>{(list.length ? list : [{ symbol: symbol || '', name: symbol || 'Loading…' }]).map((s) => <option key={s.symbol} value={s.symbol}>{s.name}</option>)}</select></label></div>
       {err && <div className="alert err">{err}</div>}
       {!d?.n ? !err && <div className="card empty">Loading the last 1,000 ticks…</div> : <>
+        <Trader d={d} reload={() => setRev((x) => x + 1)} cur={status?.currency || 'USD'} />
         <div className="grid g-main">
           <Card title="Last digit, last 1,000 ticks" right={<span className="tickprice">{d.price.slice(0, -1)}<b>{d.price.at(-1)}</b></span>}>
             <div className="rings">{d.counts.map((c, i) => <Ring key={i} digit={i} share={c / d.n} current={d.last.at(-1) === i} best={c === hi} worst={c === lo} />)}</div>

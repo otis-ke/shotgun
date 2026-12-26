@@ -3,7 +3,7 @@
 // and a buy whose connection drops becomes UNKNOWN and blocks new orders until reconciled
 // against Deriv's own records (portfolio + profit table). Reconciliation never re-sends anything.
 import { ConnectionLost, DerivError, NotConnected, Timeout } from './deriv.js'
-import { forAccount } from './risk.js'
+import { forAccount, ROUND_BOTS } from './risk.js'
 
 const FAMILIES = {
   rise_fall: { UP: 'CALL', DOWN: 'PUT' }, higher_lower: { UP: 'CALL', DOWN: 'PUT', barrier: true },
@@ -117,7 +117,7 @@ export class ExecutionEngine {
     if (req.signal_id != null && this.store.where('orders', (o) => o.signal_id === req.signal_id).length) return res(false, 'DUPLICATE', 'signal already has an order')
     let bal = this.client.account.balance
     try { bal = (await this.client.balance()).balance; this.client.account.balance = bal } catch { /* use cached */ }
-    const rd = this.risk.check({ balance: bal, symbol: req.symbol, loginid: this.client.health.loginid, botMaxStake: req.max_stake, stake: req.stake ?? null, rounds: req.bot_id === 'autopilot' })
+    const rd = this.risk.check({ balance: bal, symbol: req.symbol, loginid: this.client.health.loginid, botMaxStake: req.max_stake, stake: req.stake ?? null, rounds: ROUND_BOTS.includes(req.bot_id) })
     if (!rd.approved) return res(false, 'RISK_REJECTED', rd.reasons.join('; '), { details: rd })
     const spec = { family: 'rise_fall', ...req.contract }
     let payload

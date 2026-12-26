@@ -8,6 +8,8 @@ export const DEFAULT_RISK = {
   max_trades_per_hour: 10, max_exposure_pct: 3.0, daily_profit_target_pct: 5.0, min_balance: 10.0,
 }
 
+/** Bots that run their own take profit / stop loss rounds, so losing streaks neither stop them nor count against other bots. */
+export const ROUND_BOTS = ['autopilot', 'digits']
 const now = () => Date.now() / 1000
 export const utcDayStart = (ts = now()) => { const d = new Date(ts * 1000); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) / 1000 }
 const CLOSED = ['won', 'lost', 'sold']
@@ -79,7 +81,7 @@ export class RiskManager {
     const dayPnl = Math.round(closed.filter((t) => t.sell_time >= day0).reduce((s, t) => s + (t.profit || 0), 0) * 100) / 100
     const streakFrom = this.store.kv(this.key('streak_from'), 0)
     let consec = 0
-    for (const t of closed.filter((t) => t.bot_id !== 'autopilot').slice(0, Math.max(20, cfg.max_consecutive_losses + 1))) { if (t.status === 'won' || t.sell_time <= streakFrom) break; consec++ }
+    for (const t of closed.filter((t) => !ROUND_BOTS.includes(t.bot_id)).slice(0, Math.max(20, cfg.max_consecutive_losses + 1))) { if (t.status === 'won' || t.sell_time <= streakFrom) break; consec++ }
     const openAll = [...trades.filter((t) => t.status === 'open'), ...this.reserved.values()]
     const exposure = Math.round(openAll.reduce((s, t) => s + (t.stake || 0), 0) * 100) / 100
     const nHour = this.store.where('orders', mine).filter((o) => o.ts >= now() - 3600 && ['SENT', 'BOUGHT', 'UNKNOWN'].includes(o.status)).length

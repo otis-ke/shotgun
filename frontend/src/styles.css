@@ -33,7 +33,7 @@ h2 { font-size: 13px; margin: 0 0 10px; font-weight: 600; text-transform: upperc
 .g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .g-main { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
 @media (max-width: 1100px) { .g2, .g3, .g-main { grid-template-columns: 1fr; } }
-@media (max-width: 760px) { .shell { grid-template-columns: 1fr; } .side { flex-direction: row; overflow-x: auto; padding: 6px; } .brand, .side .spacer { display: none; } .nav { white-space: nowrap; width: auto; } }
+@media (max-width: 760px) { .shell { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); } .side { flex-direction: row; overflow-x: auto; padding: 6px; } .brand, .side .spacer { display: none; } .nav, .side > div { white-space: nowrap; width: auto; flex: none; } .side { align-items: center; } }
 
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; min-width: 0; }
 .kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 10px; }
@@ -133,3 +133,18 @@ pre { white-space: pre-wrap; word-break: break-word; font: 12px var(--mono); mar
 .chips.ok { margin: 12px 0 0; }
 .predict { display: flex; align-items: baseline; justify-content: space-between; padding: 14px 16px; border-radius: 10px; background: rgba(76,156,255,.18); } .predict.odd { background: rgba(123,97,255,.22); } .predict b { font: 700 30px var(--mono); }
 .meter { position: relative; height: 8px; border-radius: 4px; background: var(--panel-2); margin: 12px 0 8px; } .meter i { display: block; height: 100%; border-radius: 4px; background: var(--accent); transition: width .3s; } .meter em { position: absolute; top: -4px; width: 2px; height: 16px; background: var(--warn); }
+
+/* Digit bot */
+.trader.live { border-color: var(--up); }
+.runbar { display: flex; align-items: center; gap: 16px; margin-bottom: 14px; flex-wrap: wrap; }
+.btn.big { font-size: 17px; font-weight: 700; padding: 12px 30px; border-radius: 10px; min-width: 130px; } .btn.go { background: var(--up); border-color: var(--up); color: #06231a; }
+.runnote { flex: 1; min-width: 180px; } .runnote b, .runnote span { display: block; } .runnote span { font-size: 13px; color: var(--muted); }
+.trader.live .runnote b { color: var(--up); }
+.bignum { text-align: right; } .bignum span { display: block; font-size: 12px; color: var(--muted); } .bignum b { font: 700 26px var(--mono); }
+.picker.four { grid-template-columns: repeat(4, minmax(0, 1fr)); } @media (max-width: 900px) { .picker.four { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.kpis.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.betnow { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 16px; border-radius: 10px; background: rgba(34,195,142,.12); }
+.betnow span { font-size: 12px; color: var(--muted); } .betnow > div:first-child b { display: block; font: 700 28px var(--mono); }
+.betnums { display: grid; gap: 3px; text-align: right; } .betnums b { font-family: var(--mono); color: var(--text); }
+.wins { display: flex; align-items: center; gap: 4px; margin-top: 10px; flex-wrap: wrap; } .wins i { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; font: 600 13px var(--mono); background: rgba(240,80,110,.16); color: var(--down); } .wins i.w { background: rgba(34,195,142,.2); color: var(--up); } .wins span { font-size: 12px; color: var(--muted); margin-left: 6px; }
+.check { gap: 8px; margin: 10px 0; flex-wrap: nowrap; font-size: 13px; }

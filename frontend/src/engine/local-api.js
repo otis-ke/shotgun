@@ -8,7 +8,7 @@ import { DerivClient, listAccounts, otpUrl, PUBLIC_WS_URL, REST_URL } from './de
 import { ExecutionEngine } from './execution.js'
 import { computeAll } from './indicators.js'
 import { Autopilot } from './autopilot.js'
-import { DigitFeed } from './digits.js'
+import { DigitFeed, DigitTrader } from './digits.js'
 import { JOBS } from './jobs.js'
 import { PAPER_ACCOUNT, PaperClient } from './paper.js'
 import { forAccount, RiskManager } from './risk.js'
@@ -84,6 +84,8 @@ class Runtime {
     this.bots = new BotManager({ client: this.client, feed: this.feed, exe: this.exe, store: this.store, configs: this.configs, memory: this.memory, bus })
     this.autopilot = new Autopilot({ client: this.client, exe: this.exe, store: this.store, risk: this.risk, bus })
     this.digits = new DigitFeed({ client: this.client, exe: this.exe, bus })
+    this.digitBot = new DigitTrader({ feed: this.digits, client: this.client, exe: this.exe, store: this.store, risk: this.risk, bus, busy: () => this.autopilot.running })
+    this.autopilot.busy = () => this.digitBot.running
     this.watched = new Map()
     this.history = new Map()
   }
@@ -103,6 +105,7 @@ class Runtime {
   stop() {
     clearInterval(this.timer)
     this.autopilot.stop('stopped because the session ended')
+    this.digitBot.stop('stopped because the session ended')
     for (const [b, rt] of Object.entries(this.bots.rt)) if (rt.running) this.bots.stopBot(b, false).catch(() => {})
     this.client.stop()
   }
@@ -276,6 +279,7 @@ on('POST', '/account/switch', async ({ body }) => {
   await rt()   // only the tab that runs the engine may switch accounts
   if (runtime && Object.values(runtime.bots.rt).some((x) => x.running)) fail(400, 'stop all bots before switching account')
   if (runtime?.autopilot.running) fail(400, 'stop Autopilot before switching account')
+  if (runtime?.digitBot.running) fail(400, 'stop the Digit Analyser bot before switching account')
   setItem(SESSION, { ...s, active_loginid: body.loginid })
   new Store(s.uid).audit('security', `active account switched to ${body.loginid}`)
   const r = await rt()
@@ -287,7 +291,7 @@ on('GET', '/status', async () => {
   return { user: publicUser(r.sess), health: c.health, mode: r.bots.mode(), emergency_stop: r.store.kv('global_stop'),
     suspension: r.risk.suspension(), real_authorization: r.store.kv('real_trading_authorization'),
     trading_permission: r.exe.tradingPermission(), balance: c.account.balance ?? null, currency: c.health.currency,
-    practice: !!r.sess.paper, autopilot: r.autopilot.running, session_expires_at: r.sess.expires_at ?? null, unresolved_orders: r.exe.unresolvedOrders().length, market_feed: c.health.connected }
+    practice: !!r.sess.paper, autopilot: r.autopilot.running, digit_bot: r.digitBot.running, session_expires_at: r.sess.expires_at ?? null, unresolved_orders: r.exe.unresolvedOrders().length, market_feed: c.health.connected }
 })
 
 on('POST', '/deriv/authorize-real', async ({ body }) => {
@@ -428,8 +432,11 @@ on('POST', '/bots/:id/deploy/:ver', async ({ p }) => {
   const r = await rt(); bot(r, p.id); r.configs.deploy(p.id, +p.ver); await r.bots.restartBot(p.id); return r.bots.status(p.id)
 })
 
-on('GET', '/digits', async () => (await rt()).digits.status())
-on('PUT', '/digits', async ({ body }) => { const r = await rt(); try { await r.digits.watch(body.symbol || null) } catch (e) { fail(400, e.message) } return r.digits.status() })
+on('GET', '/digits', async () => (await rt()).digitBot.status())
+on('PUT', '/digits/bot', async ({ body }) => (await rt()).digitBot.configure(body))
+on('POST', '/digits/start', async () => { const r = await rt(); r.digitBot.start(); return r.digitBot.status() })
+on('POST', '/digits/stop', async () => { const r = await rt(); r.digitBot.stop(); return r.digitBot.status() })
+on('PUT', '/digits', async ({ body }) => { const r = await rt(); if (r.digitBot.running && (body.symbol || null) !== r.digits.symbol) { if (body.symbol) fail(400, 'stop the bot before changing market'); return r.digitBot.status() } try { await r.digits.watch(body.symbol || null) } catch (e) { fail(400, e.message) } return r.digitBot.status() })
 on('GET', '/autopilot', async () => (await rt()).autopilot.status())
 on('PUT', '/autopilot', async ({ body }) => (await rt()).autopilot.configure(body))
 on('POST', '/autopilot/start', async () => { const r = await rt(); r.autopilot.start(); return r.autopilot.status() })
@@ -481,7 +488,7 @@ on('POST', '/risk/reset-peak', async () => {
 
 on('GET', '/mode', async () => ({ mode: (await rt()).bots.mode() }))
 on('PUT', '/mode', async ({ body }) => ({ mode: (await rt()).bots.setMode(body.mode) }))
-on('POST', '/emergency-stop', async () => { const r = await rt(); r.autopilot.stop('stopped by the emergency stop'); return r.bots.emergencyStop('dashboard') })
+on('POST', '/emergency-stop', async () => { const r = await rt(); r.autopilot.stop('stopped by the emergency stop'); r.digitBot.stop('stopped by the emergency stop'); return r.bots.emergencyStop('dashboard') })
 on('DELETE', '/emergency-stop', async () => { (await rt()).bots.clearEmergencyStop(); return { ok: true } })
 
 on('POST', '/backtest', async ({ body }) => {
@@ -534,7 +541,7 @@ on('POST', '/data/import', async ({ body }) => {
   if (body.user !== r.sess.uid) fail(400, 'this backup belongs to a different Deriv login')
   if (TABLES.some((t) => body.data[t] != null && !(Array.isArray(body.data[t]) && body.data[t].every((x) => x && typeof x === 'object')))) fail(400, 'this backup file is damaged')
   if (!body.data.bot_configs?.length) fail(400, 'this backup file is damaged')
-  if (r.autopilot.running || Object.values(r.bots.rt).some((x) => x.running)) fail(400, 'stop all bots before restoring a backup')
+  if (r.autopilot.running || r.digitBot.running || Object.values(r.bots.rt).some((x) => x.running)) fail(400, 'stop all bots before restoring a backup')
   if (r.exe.openTrades().length || r.exe.unresolvedOrders().length) fail(400, 'wait for open trades to finish before restoring a backup')
   const now_ = r.store.dump(), data = Object.fromEntries(Object.entries(body.data).filter(([k]) => !NEVER_RESTORED.includes(k)))
   for (const k of Object.keys(now_)) if (NEVER_RESTORED.includes(k) || k.startsWith('kv:suspension:')) data[k] = now_[k]

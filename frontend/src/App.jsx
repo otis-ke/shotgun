@@ -206,6 +206,7 @@ export default function App() {
             {!wsUp && <span className="badge pending">live feed reconnecting</span>}
             {status?.practice && <span className="badge up">PRACTICE MONEY</span>}
             {status?.autopilot && <span className="badge running">AUTOPILOT ON</span>}
+            {status?.digit_bot && <span className="badge running">DIGIT BOT ON</span>}
             {status?.suspension && <span className="badge down">SUSPENDED: {status.suspension.reason}</span>}
             {status?.unresolved_orders > 0 && <span className="badge pending">{status.unresolved_orders} order(s) reconciling</span>}
             {h?.authorized && !h?.is_virtual && <span className="badge down">REAL MONEY</span>}

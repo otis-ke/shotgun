@@ -1,18 +1,10 @@
 import { useEffect, useState } from 'react'
 import { api, fmt } from '../api'
 import { useLive } from '../App'
-import { Action, Card, Kpi, pnlCls, useApi } from '../components'
+import { Action, Card, Curve, Kpi, pnlCls, useApi } from '../components'
 
 const ICONS = { low_cost: '◎', even_odd: '½', over_under: '⇅', rise_fall: '↗', price_action: '▮', all: '✦' }
 const NUMBERS = [['take_profit_pct', 'Take profit (% of account)', 0.1], ['stop_loss_pct', 'Stop loss (% of account)', 0.1], ['stake_pct', 'First stake (% of account)', 0.05], ['max_trades', 'Whole run: max trades', 1], ['max_minutes', 'Whole run: max minutes', 5], ['rescan_minutes', 'Rescan every (min)', 1]]
-
-function Curve({ points, cur }) {
-  if (!points || points.length < 2) return <div className="empty">The profit line appears after the first trade.</div>
-  const lo = Math.min(0, ...points), hi = Math.max(0, ...points), h = hi - lo || 1, y = (v) => 4 + (1 - (v - lo) / h) * 112, x = (i) => (i / (points.length - 1)) * 600
-  const line = points.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' '), up = points.at(-1) >= 0
-  return <svg className={`curve ${up ? 'up' : 'down'}`} viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label={`Session profit ${fmt.money(points.at(-1), cur)}`}>
-    <line x1="0" x2="600" y1={y(0)} y2={y(0)} /><polygon points={`0,${y(0)} ${line} 600,${y(0)}`} /><polyline points={line} /></svg>
-}
 
 export default function Autopilot() {
   const { subscribe, status } = useLive()

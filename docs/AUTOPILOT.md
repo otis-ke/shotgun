@@ -125,3 +125,19 @@ Rules were fixed before the results: choose on the oldest 60% (z ≥ 2 after cos
 - Not tested: news, stock indices, holds under an hour, stop-loss/take-profit exits and overnight costs.
 
 Script: `docs/research/real-markets-backtest.mjs` (expects downloaded prices in `fx/` and `ecb/`).
+
+## Digit Analyser bot (26 Dec 2026)
+
+Run/Stop on the Digit Analyser page trades the best bet on the market being watched: one trade at a time, flat stake, take profit / stop loss rounds, daily loss limit. It refuses real accounts, because its picks are not proven, and it cannot run at the same time as Autopilot.
+
+Backtest: 23,647 decisions on Volatility 10 and 42,701 on Volatility 10 (1s), each using only the 1,000 ticks before it, at the payouts Deriv quoted for a stake of 10. The two markets are pooled:
+
+| Strategy | Result per 100 bet |
+|---|---|
+| Smart pick (default) | −1.3 |
+| High win rate (Over 0/1, Under 8/9) | −1.3 |
+| Even / Odd | −2.1 |
+| Over 4 / Under 5 | −2.5 |
+
+- Smart pick first lost 1.8 to 2.5: it believed recent digits too much and chased luck into bets with a bigger cut. The weight of recent digits was then reduced (`BET_PRIOR` 5000) and it was measured again on the same ticks.
+- A filter that traded only when the estimate beat the payout did not reliably help, so it was left out.

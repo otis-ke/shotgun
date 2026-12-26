@@ -19,6 +19,15 @@ export function Card({ title, right, children, className = '' }) {
   )
 }
 
+/** Session profit after each trade. */
+export function Curve({ points, cur }) {
+  if (!points || points.length < 2) return <div className="empty">The profit line appears after the first trade.</div>
+  const lo = Math.min(0, ...points), hi = Math.max(0, ...points), h = hi - lo || 1, y = (v) => 4 + (1 - (v - lo) / h) * 112, x = (i) => (i / (points.length - 1)) * 600
+  const line = points.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' '), up = points.at(-1) >= 0
+  return <svg className={`curve ${up ? 'up' : 'down'}`} viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label={`Session profit ${fmt.money(points.at(-1), cur)}`}>
+    <line x1="0" x2="600" y1={y(0)} y2={y(0)} /><polygon points={`0,${y(0)} ${line} 600,${y(0)}`} /><polyline points={line} /></svg>
+}
+
 export function useApi(path, deps = [], interval = 0) {
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
