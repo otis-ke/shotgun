@@ -16,8 +16,16 @@ Real accounts trade **proven** setups only, need the typed real-money authorizat
 practice accounts may also trade the best-ranked unproven setups.
 
 ## Staking
-Flat, or martingale with 1-5 raises. A losing run must fit inside the session stop loss, a stake never exceeds what is
-left of it, and the ladder resets after its last step. Martingale skips payouts below 0.8. The profit target, stop loss, trade count and time limit end a session.
+Autopilot trades in rounds. When a round starts, its first stake (0.2%), take profit (2%) and stop loss (2%) are computed
+from the balance at that moment. Hitting either one ends the round; Autopilot rescans every market, resizes to the new
+balance and starts the next round. There is no losing-streak cooldown and no daily profit target for Autopilot.
+
+Staking is flat, or martingale with 1-5 raises. Raises are dropped automatically until a full losing run fits inside the
+stop loss, the maximum stake and the exposure limit. A stake never exceeds what is left of the stop loss. Martingale skips
+payouts below 0.8. If even one minimum stake (0.35) does not fit, Autopilot refuses to start.
+
+The run ends at the daily loss limit or drawdown limit in Settings (a round's stop loss also shrinks to what is left of
+the day), at its trade or time limit, or when stopped by hand. The trades-per-hour limit in Settings still applies.
 
 ## Evidence (26 December 2026, public Deriv feed)
 About 1.4 million ticks and 5-minute candles for every market. 3,534 market/setup combinations had a real quote and enough trades.
@@ -43,7 +51,7 @@ Martingale changes how often a session wins, not the average, which stays at abo
 Some markets look unbeatable because their last digit hardly moves (Jump 100, Step Index). Deriv does not sell digit
 contracts there, which is why step 3 exists.
 
-Live practice sessions, live prices and quotes, martingale with 2 raises:
+Live practice session before rounds were added (live prices and quotes, stake 1, martingale with 2 raises):
 
 | Session | Trades | Won | Staked | Result | Per 1 staked |
 |---|---|---|---|---|---|
@@ -52,7 +60,25 @@ Live practice sessions, live prices and quotes, martingale with 2 raises:
 It won more trades than the 51.2% needed and still lost, because the raised stakes lost more than their share. No setup was proven.
 One session is too short to measure an average; the tables above do that.
 
+### Every volatility index
+All 13 indices (V10-V100, 1s and standard): one full day of ticks (Deriv keeps about 24 hours) and 35 days of 5-minute
+candles, 988 setups, 14 million simulated trades at Deriv's quoted payouts. Setup chosen on the oldest 60%, scored on the newest 40%.
+
+| Result | Value |
+|---|---|
+| Setups proven profitable | 0 |
+| Average per 1 staked, by index | -0.029 to -0.040 |
+| Setups profitable on older data / still profitable on newer data | 53 / 8 |
+| Best setup of each index, traded on newer data | -0.069 per 1 staked; 12 of 13 lost |
+
+Take profit / stop loss ratios of 2:2, 1:2, 2:1, 4:2 and 1:3 (% of a 1,000 account, 3% daily limit, best tick setup per
+index, 30 overlapping 400-trade days each) all lost on average, 5 to 10 per day, with 20-37% of days profitable. The
+sample is too small to rank the ratios. They decide how a loss or win arrives, not whether the average is positive.
+
+Live practice run with rounds: 3.5 minutes, 70 trades, 12 rounds (8 take profit, 4 stop loss), +198 on 10,000, lowest
+point -151. That is luck of a short run, not evidence of an edge.
+
 ## Limits
 - Forex, stock indices and metals were closed during the test, so their payouts were not measured. Autopilot scans them when open.
 - The practice account settles from the public tick feed. Deriv's own settlement decides real contracts.
-- Autopilot stops when the tab closes. It does not restart by itself.
+- Autopilot stops when the tab closes, and does not start by itself when the tab is opened again.

@@ -1,6 +1,7 @@
 // Global risk manager (port of backend/risk_management). Every order from every bot passes `check`.
 // Bot stakes are a fixed fraction of balance and never depend on past outcomes. Autopilot and manual trades
-// choose their own stake (Autopilot may use bounded martingale), but every limit here still applies to them.
+// choose their own stake (Autopilot may use bounded martingale). Autopilot replaces the losing-streak cooldown and the
+// daily profit target with its own take profit / stop loss rounds; every other limit here still applies to it.
 export const DEFAULT_RISK = {
   risk_pct_per_trade: 1.0, fixed_stake: null, min_stake: 0.35, max_stake: 50.0, max_daily_loss_pct: 3.0,
   max_drawdown_pct: 10.0, max_consecutive_losses: 3, cooldown_minutes: 60, max_open_trades: 3, max_open_per_symbol: 1,
@@ -78,7 +79,7 @@ export class RiskManager {
     const dayPnl = Math.round(closed.filter((t) => t.sell_time >= day0).reduce((s, t) => s + (t.profit || 0), 0) * 100) / 100
     const streakFrom = this.store.kv(this.key('streak_from'), 0)
     let consec = 0
-    for (const t of closed.slice(0, Math.max(20, cfg.max_consecutive_losses + 1))) { if (t.status === 'won' || t.sell_time <= streakFrom) break; consec++ }
+    for (const t of closed.filter((t) => t.bot_id !== 'autopilot').slice(0, Math.max(20, cfg.max_consecutive_losses + 1))) { if (t.status === 'won' || t.sell_time <= streakFrom) break; consec++ }
     const openAll = [...trades.filter((t) => t.status === 'open'), ...this.reserved.values()]
     const exposure = Math.round(openAll.reduce((s, t) => s + (t.stake || 0), 0) * 100) / 100
     const nHour = this.store.where('orders', mine).filter((o) => o.ts >= now() - 3600 && ['SENT', 'BOUGHT', 'UNKNOWN'].includes(o.status)).length
@@ -99,24 +100,24 @@ export class RiskManager {
     return Math.round(stake * 100) / 100
   }
 
-  /** stake: a stake the user chose by hand (manual trades); otherwise sized from the risk settings. */
-  check({ balance, symbol, loginid, botMaxStake, stake: chosen = null }) {
+  /** stake: a stake chosen by the caller; otherwise sized from the risk settings. rounds: Autopilot, which has its own take profit and stop loss. */
+  check({ balance, symbol, loginid, botMaxStake, stake: chosen = null, rounds = false }) {
     const cfg = this.config()
     if (balance == null) return { approved: false, stake: 0, reasons: ['account balance unknown'] }
     const st = this.state(balance, loginid), r = []
-    if (st.suspension) r.push(`trading suspended: ${st.suspension.reason}`)
+    if (st.suspension && !(rounds && st.suspension.kind === 'streak')) r.push(`trading suspended: ${st.suspension.reason}`)
     if (balance < cfg.min_balance) r.push(`balance ${balance} below protection floor ${cfg.min_balance}`)
     if (st.daily_pnl_pct <= -cfg.max_daily_loss_pct) {
       this.suspend(`max daily loss ${cfg.max_daily_loss_pct}% reached`, (utcDayStart() + 86400 - now()) / 60)
       r.push('max daily loss reached')
     }
     if (st.drawdown_pct >= cfg.max_drawdown_pct) { this.suspend(`max drawdown ${cfg.max_drawdown_pct}% reached - manual review required`); r.push('max drawdown reached') }
-    if (st.consecutive_losses >= cfg.max_consecutive_losses) {
+    if (!rounds && st.consecutive_losses >= cfg.max_consecutive_losses) {
       this.suspend(`${st.consecutive_losses} consecutive losses - cooldown`, cfg.cooldown_minutes, 'streak')
       r.push('consecutive loss limit')
     }
     const tgt = cfg.daily_profit_target_pct
-    if (tgt && st.daily_pnl_pct >= tgt) r.push(`daily profit target ${tgt}% reached - done for today`)
+    if (!rounds && tgt && st.daily_pnl_pct >= tgt) r.push(`daily profit target ${tgt}% reached - done for today`)
     if (st.open_trades >= cfg.max_open_trades) r.push('max simultaneous trades reached')
     const nSym = this.store.where('trades', forAccount(loginid)).filter((t) => t.status === 'open' && t.symbol === symbol).length +
       [...this.reserved.values()].filter((x) => x.symbol === symbol).length

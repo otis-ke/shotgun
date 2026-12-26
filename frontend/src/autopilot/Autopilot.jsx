@@ -4,7 +4,7 @@ import { useLive } from '../App'
 import { Action, Card, Kpi, pnlCls, useApi } from '../components'
 
 const GROUPS = [['digits', 'Digits', 'Even/Odd and Over/Under, 1 tick'], ['moves', 'Up & down', 'Rise/Fall over 5 ticks'], ['price_action', 'Price action', 'Trends, dips and reversals, 5-15 minutes']]
-const NUMBERS = [['base_stake', 'First stake', 0.01], ['take_profit', 'Stop when up by', 1], ['stop_loss', 'Stop when down by', 1], ['max_trades', 'Max trades', 1], ['max_minutes', 'Max minutes', 5], ['rescan_minutes', 'Rescan every (min)', 1]]
+const NUMBERS = [['take_profit_pct', 'Take profit (% of account)', 0.1], ['stop_loss_pct', 'Stop loss (% of account)', 0.1], ['stake_pct', 'First stake (% of account)', 0.05], ['max_trades', 'Whole run: max trades', 1], ['max_minutes', 'Whole run: max minutes', 5], ['rescan_minutes', 'Rescan every (min)', 1]]
 
 export default function Autopilot() {
   const { subscribe, status } = useLive()
@@ -20,10 +20,10 @@ export default function Autopilot() {
   const save = () => api('/autopilot', { method: 'PUT', body: { ...f, ...Object.fromEntries([...NUMBERS.map(([k]) => k), 'max_steps'].map((k) => [k, +f[k]])), multiplier: f.multiplier === '' ? null : +f.multiplier } })
   const start = async () => {
     await save()
-    if (a.real && !window.confirm(`REAL MONEY: let Autopilot trade ${status.health.loginid}? It can lose up to ${f.stop_loss} ${cur} this session.`)) return
+    if (a.real && !window.confirm(`REAL MONEY: let Autopilot trade ${status.health.loginid}? It can lose up to ${f.stop_loss_pct}% of the account per round${f.auto_restart ? ', and starts new rounds until your daily loss limit in Settings' : ''}.`)) return
     await api('/autopilot/start', { method: 'POST' })
   }
-  const sum = a.ladder.reduce((x, y) => x + y, 0)
+  const p = a.plan, r = s?.round, sum = p?.ladder.reduce((x, y) => x + y, 0)
   return (
     <>
       <div className="row between"><h1>Autopilot</h1>
@@ -36,6 +36,8 @@ export default function Autopilot() {
         <Kpi label="Win rate" value={s?.trades ? fmt.pct(s.wins / s.trades) : '—'} />
         <Kpi label="Profit per 1 staked" value={s?.staked ? fmt.num(s.pnl / s.staked, 3) : '—'} cls={pnlCls(s?.pnl)} />
         <Kpi label="Lowest point" value={fmt.money(s?.worst ?? 0, cur)} cls="down" />
+        <Kpi label={r ? `Round ${r.n} (TP ${p.take_profit} / SL ${p.stop_loss})` : 'Round'} value={r ? fmt.money(r.pnl, cur) : '—'} cls={pnlCls(r?.pnl)} />
+        <Kpi label="Rounds: TP / SL hit" value={s ? `${s.rounds.filter((x) => x.result === 'tp').length} / ${s.rounds.filter((x) => x.result === 'sl').length}` : '—'} />
         <Kpi label="Proven edges found" value={b ? b.proven : '—'} cls={b?.proven ? 'up' : ''} />
       </div>
 
@@ -55,7 +57,8 @@ export default function Autopilot() {
             <label className="f">After a loss<select disabled={locked} value={f.staking} onChange={set('staking')}><option value="martingale">Martingale (raise stake)</option><option value="flat">Keep stake the same</option></select></label>
             {f.staking === 'martingale' && <><label className="f">Max raises in a row<input type="number" min="1" max="5" disabled={locked} value={f.max_steps} onChange={set('max_steps')} /></label>
               <label className="f">Multiply by<input type="number" step="0.1" placeholder="auto" disabled={locked} value={f.multiplier} onChange={set('multiplier')} /></label></>}</div>
-          <div className="mini" style={{ margin: '10px 0' }}>Saved stakes: <span className="mono">{a.ladder.map((x) => x.toFixed(2)).join(' → ')}</span>. A full losing run costs {sum.toFixed(2)}. Martingale wins small amounts often and loses a large one now and then; it does not change the average result. Your limits in Settings also apply.</div>
+          <label className="row" style={{ gap: 8, marginTop: 10, flexWrap: 'nowrap' }}><input type="checkbox" disabled={locked} checked={f.auto_restart} onChange={(e) => setF({ ...f, auto_restart: e.target.checked })} /><span>After take profit or stop loss, rescan and start the next round</span></label>
+          <div className="mini" style={{ margin: '10px 0' }}>{!p ? '' : p.problem ? <b className="down">Cannot trade: {p.problem}. </b> : <>At a balance of {fmt.money(p.balance, cur)}: take profit {fmt.money(p.take_profit, cur)}, stop loss {fmt.money(p.stop_loss, cur)}, stakes <span className="mono">{p.ladder.map((x) => x.toFixed(2)).join(' → ')}</span> (a full losing run costs {sum.toFixed(2)}). </>}Martingale wins small amounts often and loses a large one now and then; it does not change the average result. There is no cooldown after losses. Your daily loss and drawdown limits in Settings end the run.</div>
           <Action disabled={locked} onClick={save} onDone={reload}>Save</Action>
         </Card>
       </div>

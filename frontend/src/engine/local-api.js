@@ -250,7 +250,8 @@ on('POST', '/auth/practice', () => {
   const s = { uid: 'practice', email: '', fullname: 'Practice', created_at: now(), paper: true, active_loginid: PAPER_ACCOUNT.loginid, accounts: [PAPER_ACCOUNT] }
   signOutLocal()
   const st = new Store(s.uid)   // pretend money: pause less, so there is something to watch and measure
-  if (!st.kv('risk_config')) st.setKv('risk_config', { max_trades_per_hour: 300, cooldown_minutes: 2 })
+  const rc = st.kv('risk_config')
+  if (!rc || rc.max_trades_per_hour === 300) st.setKv('risk_config', { ...rc, max_trades_per_hour: 5000, max_stake: 500, max_daily_loss_pct: 10, cooldown_minutes: 2 })   // 300: the first version's practice limit
   setItem(SESSION, s)
   return { token: 'browser-session', user: publicUser(s) }
 })

@@ -117,7 +117,7 @@ export class ExecutionEngine {
     if (req.signal_id != null && this.store.where('orders', (o) => o.signal_id === req.signal_id).length) return res(false, 'DUPLICATE', 'signal already has an order')
     let bal = this.client.account.balance
     try { bal = (await this.client.balance()).balance; this.client.account.balance = bal } catch { /* use cached */ }
-    const rd = this.risk.check({ balance: bal, symbol: req.symbol, loginid: this.client.health.loginid, botMaxStake: req.max_stake, stake: req.stake ?? null })
+    const rd = this.risk.check({ balance: bal, symbol: req.symbol, loginid: this.client.health.loginid, botMaxStake: req.max_stake, stake: req.stake ?? null, rounds: req.bot_id === 'autopilot' })
     if (!rd.approved) return res(false, 'RISK_REJECTED', rd.reasons.join('; '), { details: rd })
     const spec = { family: 'rise_fall', ...req.contract }
     let payload
