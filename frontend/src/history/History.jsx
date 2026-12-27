@@ -25,11 +25,11 @@ export default function History() {
           <select value={status} onChange={(e) => setStatus(e.target.value)}><option value="">all statuses</option>{['open', 'won', 'lost'].map((s) => <option key={s}>{s}</option>)}</select>
           <select value={bot} onChange={(e) => setBot(e.target.value)}><option value="">all bots</option>{['trend', 'price_action', 'scalping', 'reversal', 'breakout', 'volatility', 'smart_ai', 'autopilot', 'digits', 'manual', 'external'].map((s) => <option key={s}>{s}</option>)}</select>
           <button className="btn" onClick={exportCsv} disabled={!trades?.length}>Export CSV</button></div>}>
-          <div className="scroll" style={{ maxHeight: 640 }}><table><thead><tr><th>Opened</th><th>Contract</th><th>Bot</th><th>Market</th><th>Type</th><th>Side</th><th className="num">Stake</th><th className="num">Payout</th><th className="num">P/L</th><th>Status</th><th className="num">Conf.</th><th>Regime</th><th>Acct</th></tr></thead>
+          <div className="scroll" style={{ maxHeight: 640 }}><table><thead><tr><th>Opened</th><th>Contract</th><th>Bot</th><th>Market</th><th>Type</th><th>Side</th><th className="num">Stake</th><th className="num">Payout</th><th className="num">P/L</th><th className="num">Margin</th><th>Status</th><th className="num">Conf.</th><th>Regime</th><th>Acct</th></tr></thead>
             <tbody>{(trades || []).map((t) => (
               <tr key={t.contract_id}><td className="mini">{fmt.time(t.buy_time)}</td><td className="mono">{t.contract_id}</td><td>{t.bot_id}</td><td>{t.symbol}</td><td className="mini">{t.contract_type}</td>
                 <td>{t.direction && <Badge v={t.direction} cls={t.direction === 'UP' ? 'up' : 'down'} />}</td>
-                <td className="num">{fmt.num(t.stake)}</td><td className="num">{fmt.num(t.payout)}</td><td className={`num ${pnlCls(t.profit)}`}>{fmt.num(t.profit)}</td>
+                <td className="num">{fmt.num(t.stake)}</td><td className="num">{fmt.num(t.payout)}</td><td className={`num ${pnlCls(t.profit)}`}>{fmt.num(t.profit)}</td><td className={`num ${pnlCls(t.profit)}`}>{t.status === 'open' || !t.stake || t.profit == null ? '—' : `${t.profit > 0 ? '+' : ''}${Math.round((t.profit / t.stake) * 100)}%`}</td>
                 <td><Badge v={t.status} /></td><td className="num">{fmt.num(t.confidence, 0)}</td><td className="mini">{t.regime}</td><td className="mini">{t.is_virtual ? 'demo' : 'REAL'}</td></tr>))}</tbody></table>
             {trades && !trades.length && <div className="empty">No trades recorded</div>}</div>
         </Card>)}

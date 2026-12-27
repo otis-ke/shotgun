@@ -76,16 +76,25 @@ export const CONTRACTS = {
   under7: digits('Under 7', 'digits_over_under', 'DOWN', 7, 0.7, 0.389, HALF, (d) => d < 7),
   over1: digits('Over 1', 'digits_over_under', 'UP', 1, 0.8, 0.22, HALF, (d) => d > 1),
   under8: digits('Under 8', 'digits_over_under', 'DOWN', 8, 0.8, 0.22, HALF, (d) => d < 8),
+  over5: digits('Over 5', 'digits_over_under', 'UP', 5, 0.4, 1.38, HALF, (d) => d > 5),
+  under4: digits('Under 4', 'digits_over_under', 'DOWN', 4, 0.4, 1.38, HALF, (d) => d < 4),
+  over6: digits('Over 6', 'digits_over_under', 'UP', 6, 0.3, 2.12, HALF, (d) => d > 6),
+  under3: digits('Under 3', 'digits_over_under', 'DOWN', 3, 0.3, 2.12, HALF, (d) => d < 3),
+  over7: digits('Over 7', 'digits_over_under', 'UP', 7, 0.2, 3.55, HALF, (d) => d > 7),
+  under2: digits('Under 2', 'digits_over_under', 'DOWN', 2, 0.2, 3.55, HALF, (d) => d < 2),
   rise5t: move(true), fall5t: move(false), rise5m: bars(true, 1), fall5m: bars(false, 1), rise15m: bars(true, 3), fall15m: bars(false, 3),
 }
-/** The bots. `tested`: flat-stake result per 100 staked on unseen ticks and candles, 26 Dec 2026 (docs/AUTOPILOT.md). `flat`: a win pays too little to recover a loss, so stakes never rise. */
+/** The bots. `tested`: flat-stake result per 100 staked on unseen ticks and candles, 26-27 Dec 2026 (docs/AUTOPILOT.md). `flat`: a win pays too little to recover a loss, so stakes never rise. */
 export const BOTS = {
-  low_cost: { name: 'Low-Cost Digits', tested: -1.2, contracts: ['over0', 'under9', 'over1', 'under8'], flat: true, about: 'Over 0/1 and Under 8/9. Wins 8 or 9 times in 10 for a small profit, on the contracts where Deriv keeps the least.' },
-  even_odd: { name: 'Even/Odd Reader', tested: -2.1, contracts: ['even', 'odd'], about: 'Reads digit runs and hot or cold evens, then picks the side.' },
-  over_under: { name: 'Over/Under', tested: -1.6, contracts: ['over4', 'under5', 'over2', 'under7'], about: 'Bets that the last digit lands high or low.' },
-  rise_fall: { name: 'Rise/Fall Sprint', tested: -3.5, contracts: ['rise5t', 'fall5t'], about: 'Momentum and stretched prices over 5 ticks.' },
-  price_action: { name: 'Price Action', tested: -7.2, contracts: ['rise5m', 'fall5m', 'rise15m', 'fall15m'], about: 'Trends, dips and reversals on 5-minute candles.' },
-  all: { name: 'Full Scanner', tested: -1.8, contracts: Object.keys(CONTRACTS), about: 'Every setup above, on every open market.' },
+  high_payout: { name: '95% Payout', pays: '+95%', tested: -2.5, contracts: ['even', 'odd', 'over4', 'under5'], about: 'Even, Odd, Over 4 and Under 5. One win pays back almost one loss, so martingale can recover with small raises.' },
+  big_win: { name: 'Big Win', pays: '+143% to +221%', tested: -3.3, contracts: ['over5', 'under4', 'over6', 'under3'], about: 'Wins 3 or 4 times in 10, and each win pays more than a loss costs.' },
+  jackpot: { name: 'Jackpot', pays: '+372%', tested: -5.9, contracts: ['over7', 'under2'], about: 'Wins 2 times in 10. One win pays for more than three losses, but long losing runs are normal.' },
+  low_cost: { name: 'Low-Cost Digits', pays: '+9% to +23%', tested: -1.2, contracts: ['over0', 'under9', 'over1', 'under8'], flat: true, about: 'Over 0/1 and Under 8/9. Wins 8 or 9 times in 10, but one loss can wipe out 4 to 11 wins.' },
+  even_odd: { name: 'Even/Odd Reader', pays: '+95%', tested: -2.1, contracts: ['even', 'odd'], about: 'Reads digit runs and hot or cold evens, then picks the side.' },
+  over_under: { name: 'Over/Under', pays: '+40% to +95%', tested: -1.6, contracts: ['over4', 'under5', 'over2', 'under7'], about: 'Bets that the last digit lands high or low.' },
+  rise_fall: { name: 'Rise/Fall Sprint', pays: '+89%', tested: -3.5, contracts: ['rise5t', 'fall5t'], about: 'Momentum and stretched prices over 5 ticks.' },
+  price_action: { name: 'Price Action', pays: 'about +90%', tested: -7.2, contracts: ['rise5m', 'fall5m', 'rise15m', 'fall15m'], about: 'Trends, dips and reversals on 5-minute candles.' },
+  all: { name: 'Full Scanner', pays: '+9% to +95%', tested: -1.8, contracts: Object.keys(CONTRACTS).filter((k) => !['over5', 'under4', 'over6', 'under3', 'over7', 'under2'].includes(k)), about: 'Even/Odd, Over/Under, Rise/Fall and candles together, on every open market.' },
 }
 /** Deriv's cut per 1 staked if the digits or moves are random. */
 export const cost = (contract, payout) => 1 - CONTRACTS[contract].fair * (1 + payout)
@@ -155,12 +164,13 @@ export function ladder({ staking, base_stake: base, multiplier, max_steps: steps
 }
 
 export const DEFAULTS = {
-  bot: 'low_cost', evidence: 'best', staking: 'flat', multiplier: null, max_steps: 2,
+  bot: 'high_payout', evidence: 'best', staking: 'martingale', multiplier: null, max_steps: 2,
   stake_pct: 0.2, take_profit_pct: 2, stop_loss_pct: 2, auto_restart: true,   // percent of the balance when a round starts
   max_trades: 1000, max_minutes: 480, rescan_minutes: 10,                    // trades and minutes cover the whole run
 }
-const MIN_STAKE = 1   // Deriv accepts 0.35, but rounds small payouts down to whole cents: its cut there was 5-6% instead of 2-4% (1HZ10V)
-const LIMITS = { stake_pct: [0.01, 2], multiplier: [1.1, 5], max_steps: [1, 5], take_profit_pct: [0.1, 50], stop_loss_pct: [0.1, 10], max_trades: [1, 5000], max_minutes: [1, 1440], rescan_minutes: [2, 120] }
+// Deriv accepts 0.35, but rounds payouts to whole cents, so tiny stakes pay less: Even pays 89% at 0.35 and 94% at 0.70. Bets that pay little per win need 1.
+const MIN_STAKE = 1, MIN_STAKE_HIGH = 0.7
+const LIMITS = { stake_pct: [0.01, 2], multiplier: [1.1, 5], max_steps: [1, 8], take_profit_pct: [0.1, 50], stop_loss_pct: [0.1, 10], max_trades: [1, 5000], max_minutes: [1, 1440], rescan_minutes: [2, 120] }
 export function checkConfig(c) {
   const bad = (m) => { throw Object.assign(new Error(m), { status: 400 }) }
   for (const k of Object.keys(c)) if (!(k in DEFAULTS)) bad(`unknown autopilot setting ${k}`)
@@ -178,15 +188,20 @@ export function checkConfig(c) {
   return c
 }
 
+const lowest = (c) => Math.min(...(c.contracts || BOTS[c.bot].contracts).map((id) => CONTRACTS[id].payout))
+/** Every bet pays at least about 80%. */
+const paysWell = (c) => lowest(c) >= MIN_RECOVERY_PAYOUT
+/** The smallest payout a martingale trade may have: rounds are sized for it. Bigger wins recover a loss with smaller raises. */
+const recoveryPayout = (c) => (lowest(c) >= 1 ? lowest(c) * 0.95 : MIN_RECOVERY_PAYOUT)
 const cents = (x) => Math.floor(x * 100 + 1e-6) / 100
 /** One round's money amounts, sized from the balance. Raises are dropped until a full losing run fits every limit. */
 export function plan(c, balance, limits, dayRoom = Infinity) {
-  const floor = Math.max(MIN_STAKE, limits.min_stake), biggest = Math.min(limits.max_stake, (balance * limits.max_exposure_pct) / 100)
+  const floor = Math.max(paysWell(c) ? MIN_STAKE_HIGH : MIN_STAKE, limits.min_stake), biggest = Math.min(limits.max_stake, (balance * limits.max_exposure_pct) / 100)
   const base = Math.max(floor, cents(Math.min((balance * c.stake_pct) / 100, biggest)))
   const out = { balance, base, take_profit: cents((balance * c.take_profit_pct) / 100), stop_loss: cents(Math.min((balance * c.stop_loss_pct) / 100, dayRoom)), steps: 0, ladder: [], problem: null }
   if (dayRoom < floor) return { ...out, problem: 'your daily loss limit is reached (Settings)' }
   for (let n = c.staking === 'martingale' ? c.max_steps : 0; n >= 0; n--) {
-    const l = ladder({ ...c, base_stake: base, max_steps: n }, MIN_RECOVERY_PAYOUT)
+    const l = ladder({ ...c, base_stake: base, max_steps: n }, recoveryPayout(c))
     if (l.at(-1) <= biggest && l.reduce((a, b) => a + b, 0) <= out.stop_loss) return { ...out, steps: n, ladder: l }
   }
   if (out.stop_loss < cents((balance * c.stop_loss_pct) / 100)) return { ...out, problem: 'your daily loss limit is reached (Settings)' }
@@ -200,6 +215,10 @@ export function accountPlan(c, client, risk) {
   const limits = risk.config(), st = risk.state(balance, client.health.loginid)
   return plan(c, balance, limits, cents((st.day_start_balance * limits.max_daily_loss_pct) / 100 + st.daily_pnl))
 }
+
+export const pctOf = (profit, stake) => `${profit > 0 ? '+' : ''}${Math.round((profit / stake) * 100)}%`
+/** Money won and lost, for the average win and average loss. */
+export const tally = (s, profit) => { const k = profit > 0 ? 'won' : 'lost'; s[k] = +((s[k] || 0) + Math.abs(profit)).toFixed(2) }
 
 /** Wait until an execute() result is settled, reconciling first if its outcome is unknown. null: nothing was bought. */
 export async function settled(exe, store, res) {
@@ -279,7 +298,7 @@ export class Autopilot {
     if (this.real && this.store.kv('mode', 'demo') !== 'full') throw Object.assign(new Error('choose Full auto in Settings before running Autopilot on a real account'), { status: 400 })
     this.running = true
     this.payouts.clear()
-    this.session = { started: now(), ended: null, pnl: 0, trades: 0, wins: 0, staked: 0, worst: 0, reason: null, last: null, round: null, rounds: [], curve: [0], trail: [] }
+    this.session = { started: now(), ended: null, pnl: 0, trades: 0, wins: 0, staked: 0, worst: 0, won: 0, lost: 0, reason: null, last: null, round: null, rounds: [], curve: [0], trail: [] }
     this.say('Autopilot started', true)
     const id = ++this.runId
     this.loop(id).catch((e) => { console.error('autopilot', e); if (id === this.runId) this.stop(`stopped after an error: ${e.message}`) })
@@ -406,7 +425,7 @@ export class Autopilot {
   // ---------- live watching ----------
   /** The rules worth waiting for now, best first, on at most WATCH markets. */
   picks() {
-    const min = this.config().staking === 'martingale' ? MIN_RECOVERY_PAYOUT : 0
+    const c = this.config(), min = c.staking === 'martingale' ? recoveryPayout(c) : 0
     const sold = (this.board?.rules || []).filter((x) => x.payout >= min && this.payouts.get(`${x.symbol}|${x.contract}`)?.payout)
     const cheapest = new Map()   // Deriv pays less for the same bet on some markets: an unproven setup only trades where its cut is lowest
     for (const x of sold) cheapest.set(x.contract, Math.min(cheapest.get(x.contract) ?? 1, cost(x.contract, x.payout)))
@@ -521,6 +540,7 @@ export class Autopilot {
     if (stake > room) {   // never risk more than what is left of the stop loss
       r.step = 0; stake = p.base   // roundOver() already made sure one first stake fits
     }
+    const step = r.step   // the raise this trade is on
     const what = `${spec.label} on ${x.symbol} (${SETUPS[x.setup][0]})`
     this.say(`Buying ${what}, stake ${stake.toFixed(2)}${r.step ? `, recovery step ${r.step}` : ''}`)
     const res = await this.exe.execute({ bot_id: 'autopilot', symbol: x.symbol, direction: spec.direction, contract: spec.contract, stake, confidence: null,
@@ -538,12 +558,13 @@ export class Autopilot {
     const profit = t.profit || 0
     s.trades++; s.staked = +(s.staked + stake).toFixed(2); s.pnl = +(s.pnl + profit).toFixed(2); s.worst = Math.min(s.worst, s.pnl)
     r.trades++; r.pnl = +(r.pnl + profit).toFixed(2)
+    tally(s, profit)
     if (profit > 0) { s.wins++; r.step = 0 } else r.step = r.step < steps.length - 1 ? r.step + 1 : 0
-    s.last = { ts: now(), what, stake, profit }
+    s.last = { ts: now(), what, stake, profit, margin: profit / stake, step }
     s.trail = [s.last, ...s.trail].slice(0, 12)
     s.curve.push(s.pnl)
     if (s.curve.length > 400) s.curve = s.curve.filter((_, i) => i % 2 === 0 || i === s.curve.length - 1)
-    if (id === this.runId) this.say(`${profit > 0 ? 'Won' : 'Lost'} ${Math.abs(profit).toFixed(2)} on ${what}`)
+    if (id === this.runId) this.say(`${profit > 0 ? 'Won' : 'Lost'} ${Math.abs(profit).toFixed(2)} (${pctOf(profit, stake)} of the stake) on ${what}`)
     this.bus.publish('autopilot', {})
   }
 }

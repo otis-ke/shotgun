@@ -1,7 +1,7 @@
 // Autopilot: evidence maths, staking, session limits and practice settlement (no network).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Autopilot, checkConfig, critical, DEFAULTS, ladder, measure, plan, rank, tickFeatures } from '../src/engine/autopilot.js'
+import { Autopilot, BOTS, checkConfig, CONTRACTS, critical, DEFAULTS, ladder, measure, plan, rank, tickFeatures } from '../src/engine/autopilot.js'
 import { analyse, unevenness } from '../src/engine/digits.js'
 import { settle } from '../src/engine/paper.js'
 import { DEFAULT_RISK, RiskManager } from '../src/engine/risk.js'
@@ -58,6 +58,26 @@ test('a round is sized from the balance and always fits its limits', () => {
     assert.ok(q.ladder.reduce((a, b) => a + b, 0) <= Math.min(bal * stop_loss_pct / 100, room) + 1e-9)
     assert.ok(q.ladder.at(-1) <= Math.min(DEFAULT_RISK.max_stake, bal * DEFAULT_RISK.max_exposure_pct / 100) + 1e-9)
   }
+})
+
+test('high-payout bots: every bet pays 80% or more, small lots, and small raises recover a loss', () => {
+  for (const id of ['high_payout', 'big_win', 'jackpot']) for (const c of BOTS[id].contracts) assert.ok(CONTRACTS[c].payout > 0.9)
+  const wide = { ...DEFAULT_RISK, max_stake: 500, max_exposure_pct: 50 }, at = (bot, bal = 1000, x = {}) => plan({ ...DEFAULTS, bot, max_steps: 8, stop_loss_pct: 5, ...x }, bal, wide)
+  assert.equal(at('high_payout', 100).base, 0.7); assert.equal(at('low_cost', 100, { staking: 'flat' }).base, 1)       // smaller lots where payouts allow it
+  assert.ok(at('jackpot').steps > at('big_win').steps && at('big_win').steps > at('high_payout').steps)              // bigger wins need smaller raises, so more fit
+  for (const id of ['high_payout', 'big_win', 'jackpot']) {
+    const p = at(id), l = ladder({ ...DEFAULTS, base_stake: p.base, max_steps: p.steps }, CONTRACTS[BOTS[id].contracts[0]].payout)
+    assert.ok(l.reduce((a, b) => a + b, 0) <= p.stop_loss)                                                            // the planned worst case covers the real ladder
+    l.forEach((x, i) => assert.ok(x * CONTRACTS[BOTS[id].contracts[0]].payout >= l.slice(0, i).reduce((a, b) => a + b, 0)))
+  }
+})
+
+test('each trade records its profit margin', async () => {
+  const { a, play } = rig((k) => k === 1, { max_steps: 2, multiplier: 2, stop_loss_pct: 10, max_trades: 3 })
+  await play()
+  const [c, b, first] = a.session.trail
+  assert.deepEqual([first.margin, first.step, b.margin, b.step, c.step], [-1, 0, 0.92, 1, 0])
+  assert.deepEqual([a.session.won, a.session.lost], [1.84, 2])
 })
 
 /** An Autopilot whose trades are decided by `outcome(k)`; the real risk manager is used. */
@@ -161,7 +181,7 @@ test('digit analysis: counts, runs, cost, and no false confidence on random digi
 test('unproven setups trade only on the markets where Deriv keeps least; the low-cost bot never raises stakes', () => {
   const { a } = rig(() => true, {}), rule = (symbol, payout) => ({ symbol, contract: 'over1', setup: 'any', payout, proven: false })
   delete a.picks
-  a.config = () => ({ ...DEFAULTS })
+  a.config = () => ({ ...DEFAULTS, bot: 'low_cost', staking: 'flat' })
   a.board = { rules: [rule('R_100', 0.22), rule('R_10', 0.232), rule('JD25', 0.232)] }
   for (const x of a.board.rules) a.payouts.set(`${x.symbol}|over1`, { payout: x.payout })
   assert.deepEqual(a.picks().map((x) => x.symbol), ['R_10', 'JD25'])

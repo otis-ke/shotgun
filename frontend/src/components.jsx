@@ -149,6 +149,25 @@ export function bollinger(values, n = 20, k = 2) {
   })
 }
 
+/** What a win brings in against what a loss costs: the number that decides whether a win rate is good enough. */
+export function Margins({ s, cur }) {
+  if (!s?.trades) return null
+  const losses = s.trades - s.wins, win = s.wins ? s.won / s.wins : 0, loss = losses ? s.lost / losses : 0, ready = win > 0 && loss > 0
+  return (
+    <div className="margins"><div><span>Average win</span><b className="up">{win ? `+${fmt.money(win, cur)}` : '—'}</b></div><div><span>Average loss</span><b className="down">{loss ? `−${fmt.money(loss, cur)}` : '—'}</b></div>
+      <div><span>Wins to cover one loss</span><b>{ready ? (loss / win).toFixed(1) : '—'}</b></div></div>
+  )
+}
+
+/** Recent trades with the profit margin of each one. */
+export function Trail({ rows }) {
+  if (!rows.length) return null
+  return (
+    <div className="trail"><table><thead><tr><th>Trade</th><th className="num">Stake</th><th className="num">Profit</th><th className="num">Margin</th></tr></thead>
+      <tbody>{rows.map((t) => <tr key={t.key}><td>{t.text}{t.step > 0 && <small className="step">raise {t.step}</small>}</td><td className="num">{t.stake.toFixed(2)}</td><td className={`num ${pnlCls(t.profit)}`}>{t.profit > 0 ? '+' : ''}{t.profit.toFixed(2)}</td><td className={`num ${pnlCls(t.profit)}`}>{t.profit > 0 ? '+' : ''}{Math.round((t.profit / t.stake) * 100)}%</td></tr>)}</tbody></table></div>
+  )
+}
+
 export function Stat({ label, value, cls }) { return <div><b className={cls}>{value}</b><span>{label}</span></div> }
 
 export const statusFor = (h) => h?.connected ? (h.authorized ? (h.is_virtual ? 'DEMO' : 'REAL') : 'MARKET DATA') : 'OFFLINE'

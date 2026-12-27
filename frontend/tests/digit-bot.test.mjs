@@ -5,7 +5,7 @@ import { analyse, bestBet, DigitTrader, STRATEGIES, winners } from '../src/engin
 import { DEFAULT_RISK, RiskManager } from '../src/engine/risk.js'
 import { Store } from '../src/engine/store.js'
 
-const PAY = { even: 0.952, odd: 0.952, over4: 0.952, under5: 0.952, over1: 0.232, under8: 0.232, over0: 0.095, under9: 0.095 }
+const PAY = { over5: 1.425, under4: 1.425, over6: 2.205, under3: 2.205, over7: 3.715, under2: 3.715, even: 0.952, odd: 0.952, over4: 0.952, under5: 0.952, over1: 0.232, under8: 0.232, over0: 0.095, under9: 0.095 }
 let seed = 7
 const random = () => Array.from({ length: 1000 }, () => { seed = (seed * 48271) % 2147483647; return Math.floor((seed / 2147483647) * 10) })
 const fair = random()
@@ -41,8 +41,18 @@ test('the best bet follows the strategy and names its winning digits', () => {
   assert.ok(winners(bestBet(skew.rows, 'safe').id).includes(0))                              // never bets against the hot digit
 })
 
+test('martingale raises after a loss, resets after a win, and stays inside the stop loss', async () => {
+  const { bot, orders, end } = rig((k) => k === 2, { strategy: 'high', staking: 'martingale', max_steps: 2, stop_loss_pct: 4, max_trades: 6 })
+  bot.start(); await end()
+  const s = orders.map((o) => o.stake)
+  assert.ok(s[1] > s[0] && s[2] > s[1]); assert.equal(s[3], s[0]); assert.ok(s[4] > s[3])
+  assert.ok(bot.session.rounds.every((r) => r.pnl >= -40)); assert.equal(bot.session.trail.at(-1).margin, -1)
+  const low = rig(() => false, { strategy: 'safe', staking: 'martingale', max_trades: 4 }); low.bot.start(); await low.end()
+  assert.ok(low.orders.every((o) => o.stake === low.orders[0].stake))                       // small wins cannot recover a loss, so no raises
+})
+
 test('Run trades with a flat stake, records digits, and Stop stops', async () => {
-  const { bot, orders, quit } = rig((k) => k % 5 !== 4, { max_trades: 5000 })
+  const { bot, orders, quit } = rig((k) => k % 5 !== 4, { staking: 'flat', max_trades: 5000 })
   bot.start(); await wait(() => orders.length >= 8); quit()
   const n = orders.length; await new Promise((r) => setTimeout(r, 100))
   assert.ok(orders.length - n <= 1 && !bot.running)

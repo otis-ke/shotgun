@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react'
 import { api, fmt } from '../api'
 import { useLive } from '../App'
-import { Action, Card, Curve, Kpi, pnlCls, useApi } from '../components'
+import { Action, Card, Curve, Kpi, Margins, pnlCls, Trail, useApi } from '../components'
 
 const pct = (x, d = 1) => (x == null ? '—' : `${(x * 100).toFixed(d)}%`)
 
-const NUMBERS = [['stake_pct', 'Stake (% of account)', 0.05], ['take_profit_pct', 'Take profit (%)', 0.1], ['stop_loss_pct', 'Stop loss (%)', 0.1], ['max_trades', 'Max trades', 1]]
-const TESTED = { smart: -1.3, safe: -1.3, parity: -2.1, half: -2.5 }   // per 100 bet, 66,348 ticks of Volatility 10 and 10 (1s), 26 Dec 2026, docs/AUTOPILOT.md
+const NUMBERS = [['stake_pct', 'Stake (% of account)', 0.05], ['take_profit_pct', 'Take profit (%)', 0.1], ['stop_loss_pct', 'Stop loss (%)', 0.1], ['max_steps', 'Max raises in a row', 1], ['max_trades', 'Max trades', 1]]
+const TESTED = { high: -2.4, big: -3.4, jackpot: -5.8, smart: -1.3, safe: -1.3, parity: -2.1, half: -2.5 }   // per 100 bet, 26-27 Dec 2026, docs/AUTOPILOT.md
 
 /** Run/Stop, strategy, the bet it would place now, and results. */
 function Trader({ d, reload, cur }) {
   const b = d.bot, s = b.session, x = d.pick, p = b.plan, on = b.running
-  const [f, setF] = useState(b.config)
+  const [f, setF] = useState(b.config), flat = b.strategies[f.strategy].flat, evenCut = d.rows.find((y) => y.id === 'even').cost
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
   const save = () => api('/digits/bot', { method: 'PUT', body: { ...f, ...Object.fromEntries(NUMBERS.map(([k]) => [k, +f[k]])) } })
   const choose = async (k) => { const next = { ...f, strategy: k }; setF(next); await api('/digits/bot', { method: 'PUT', body: { strategy: k } }).catch(() => {}); reload() }
@@ -26,22 +26,26 @@ function Trader({ d, reload, cur }) {
         <div className="bignum"><span>Profit</span><b className={pnlCls(s?.pnl)}>{fmt.money(s?.pnl ?? 0, cur)}</b></div>
       </div>
       <div className="picker four" role="radiogroup" aria-label="Strategy">{Object.entries(b.strategies).map(([k, y]) =>
-        <button key={k} role="radio" aria-checked={f.strategy === k} disabled={on} className={`pick ${f.strategy === k ? 'on' : ''}`} onClick={() => choose(k)}><b>{y.name}</b><span>{y.about}</span><em>Backtest: {TESTED[k].toFixed(1)} per 100 bet</em></button>)}</div>
+        <button key={k} role="radio" aria-checked={f.strategy === k} disabled={on} className={`pick ${f.strategy === k ? 'on' : ''}`} onClick={() => choose(k)}><b>{y.name}</b><strong className="pays">{y.pays}<small>profit per win</small></strong><span>{y.about}</span><em>Backtest: {TESTED[k].toFixed(1)} per 100 bet</em></button>)}</div>
       <div className="grid g2" style={{ marginTop: 14 }}>
         <div>
           <div className="betnow"><div><span>{s?.placing ? 'Trade open' : 'Best bet now'}</span><b>{s?.placing?.label || x?.label || 'Reading payouts…'}</b></div>
-            {x && <div className="betnums"><span>Cautious estimate <b>{pct(x.chance)}</b></span><span>Needs <b>{pct(x.need)}</b></span><span>Win pays <b>{fmt.num(x.payout, 2)}</b> per 1</span></div>}</div>
+            {x && <div className="betnums"><span>Cautious estimate <b>{pct(x.chance)}</b></span><span>Needs <b>{pct(x.need)}</b></span><span>Win pays <b className="up">+{pct(x.payout, 0)}</b> of the stake</span></div>}</div>
           {x && <div className="wins">{d.counts.map((_, i) => <i key={i} className={x.wins_on.includes(i) ? 'w' : ''}>{i}</i>)}<span>green digits win</span></div>}
-          <div className="form" style={{ marginTop: 12 }}>{NUMBERS.map(([k, l, step]) => <label key={k} className="f">{l}<input type="number" step={step} disabled={on} value={f[k]} onChange={set(k)} /></label>)}</div>
+          <div className="form" style={{ marginTop: 12 }}><label className="f">After a loss<select disabled={on || flat} value={flat ? 'flat' : f.staking} onChange={set('staking')}><option value="martingale">Martingale (raise stake)</option><option value="flat">Keep stake the same</option></select></label>
+            {NUMBERS.map(([k, l, step]) => <label key={k} className="f">{l}<input type="number" step={step} disabled={on || (k === 'max_steps' && (flat || f.staking === 'flat'))} value={f[k]} onChange={set(k)} /></label>)}</div>
+          {flat && <div className="mini">Martingale is off here: these wins are too small to recover a loss.</div>}
+          {evenCut > 0.03 && <div className="alert warn" style={{ marginTop: 10 }}>This market pays less per win. Volatility 25 (1s), 10, 25, 50 and 75 pay more for the same bets.</div>}
           <label className="row check"><input type="checkbox" disabled={on} checked={f.auto_restart} onChange={(e) => setF({ ...f, auto_restart: e.target.checked })} /><span>After take profit or stop loss, start the next round</span></label>
-          {p && <div className="mini">{p.problem ? <b className="down">Cannot trade: {p.problem}.</b> : `Saved settings: stake ${fmt.money(p.base, cur)}, take profit ${fmt.money(p.take_profit, cur)}, stop loss ${fmt.money(p.stop_loss, cur)}.`}</div>}
+          {p && <div className="mini">{p.problem ? <b className="down">Cannot trade: {p.problem}.</b> : `Saved settings: stakes ${p.ladder.map((y) => y.toFixed(2)).join(' → ')}, take profit ${fmt.money(p.take_profit, cur)}, stop loss ${fmt.money(p.stop_loss, cur)}.`}</div>}
         </div>
         <div>
           <div className="kpis three"><Kpi label="Trades" value={s?.trades ?? 0} /><Kpi label="Win rate" value={s?.trades ? pct(s.wins / s.trades) : '—'} />
             <Kpi label="Rounds won / lost" value={s ? `${tp} / ${sl}` : '—'} /></div>
           {r && <div className="mini" style={{ marginTop: 8 }}>Round {r.n}: <b className={pnlCls(r.pnl)}>{fmt.money(r.pnl, cur)}</b>, stops at +{r.plan.take_profit} or −{r.plan.stop_loss}</div>}
+          <Margins s={s} cur={cur} />
           <Curve points={s?.curve} cur={cur} />
-          <div className="trail">{(s?.trail || []).map((t) => <div key={t.id} className="row between"><span>{t.label}{t.digit != null && <> → digit <b>{t.digit}</b></>}</span><span className={`mono ${pnlCls(t.profit)}`}>{t.profit > 0 ? '+' : ''}{t.profit.toFixed(2)}</span></div>)}</div>
+          <Trail rows={(s?.trail || []).map((t) => ({ ...t, key: t.id, text: <>{t.label}{t.digit != null && <> → digit <b>{t.digit}</b></>}</> }))} />
         </div>
       </div>
     </div>

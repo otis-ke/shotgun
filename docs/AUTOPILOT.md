@@ -26,19 +26,19 @@ result that can be chosen. Quotes of 26 December 2026, stake 10:
 | Even, Odd, Over 4, Under 5 | 2.4% | 3.9% |
 | Matches | 10.7% | 16.7% |
 
-At the 0.35 minimum stake the cut on 1HZ10V is 5-6%, so Autopilot never stakes less than 1. Unproven setups trade only on markets within
+At the 0.35 minimum stake the cut on 1HZ10V is 5-6%, so low-payout bots never stake less than 1 (high-payout bots: 0.70, where Even still pays 94%). Unproven setups trade only on markets within
 0.3 points of the lowest cut for that contract. Setups picked on the oldest 60%, traded on the newest 40%:
 
 | Bot (flat stake) | Win rate | Result per 1 staked (standard error) | 200-trade sessions in profit |
 |---|---|---|---|
-| Low-Cost Digits (default) | 90.1% | -0.012 (0.001) | 31% |
+| Low-Cost Digits | 90.1% | -0.012 (0.001) | 31% |
 | Over/Under | 61.4% | -0.016 (0.002) | 37% |
 | Full Scanner | 54.1% | -0.018 (0.005) | 38% |
 | Even/Odd Reader | 50.1% | -0.021 (0.005) | 37% |
 | Rise/Fall Sprint | 50.0% | -0.035 (0.008) | 30% |
 | Price Action | 46.3% | -0.072 (0.013) | 4% |
 
-No bot is profitable. Low-Cost Digits loses most slowly for the money it stakes. **Digit Analyser** (`engine/digits.js`) shows one
+No bot is profitable. Low-Cost Digits loses most slowly for the money it stakes. The default since 27 December is 95% Payout with martingale (below). **Digit Analyser** (`engine/digits.js`) shows one
 market's digits live, predicts even or odd for the next tick from earlier ticks only, and scores its last 500 predictions.
 
 ## Staking
@@ -46,7 +46,7 @@ Autopilot trades in rounds. When a round starts, its first stake (0.2%), take pr
 from the balance at that moment. Hitting either one ends the round; Autopilot rescans every market, resizes to the new
 balance and starts the next round. There is no losing-streak cooldown and no daily profit target for Autopilot.
 
-Staking is flat, or martingale with 1-5 raises. Raises are dropped automatically until a full losing run fits inside the
+Staking is flat, or martingale with 1-8 raises. Raises are dropped automatically until a full losing run fits inside the
 stop loss, the maximum stake and the exposure limit. A stake never exceeds what is left of the stop loss. Martingale skips
 payouts below 0.8. If even one minimum stake (0.35) does not fit, Autopilot refuses to start.
 
@@ -128,7 +128,7 @@ Script: `docs/research/real-markets-backtest.mjs` (expects downloaded prices in 
 
 ## Digit Analyser bot (26 Dec 2026)
 
-Run/Stop on the Digit Analyser page trades the best bet on the market being watched: one trade at a time, flat stake, take profit / stop loss rounds, daily loss limit. It refuses real accounts, because its picks are not proven, and it cannot run at the same time as Autopilot.
+Run/Stop on the Digit Analyser page trades the best bet on the market being watched: one trade at a time, flat or martingale stake (flat only for low-paying strategies), take profit / stop loss rounds, daily loss limit. It refuses real accounts, because its picks are not proven, and it cannot run at the same time as Autopilot.
 
 Backtest: 23,647 decisions on Volatility 10 and 42,701 on Volatility 10 (1s), each using only the 1,000 ticks before it, at the payouts Deriv quoted for a stake of 10. The two markets are pooled:
 
@@ -141,3 +141,39 @@ Backtest: 23,647 decisions on Volatility 10 and 42,701 on Volatility 10 (1s), ea
 
 - Smart pick first lost 1.8 to 2.5: it believed recent digits too much and chased luck into bets with a bigger cut. The weight of recent digits was then reduced (`BET_PRIOR` 5000) and it was measured again on the same ticks.
 - A filter that traded only when the estimate beat the payout did not reliably help, so it was left out.
+
+## High-payout modes (27 Dec 2026)
+
+The old default won about 0.09 per 1 staked and lost 1, so one loss cost about 11 wins. These modes pay more per win. Every trade now shows its margin (profit / stake).
+
+Deriv's quotes at stake 2, profit per win / Deriv's cut:
+
+| Markets | Even, Odd, Over 4, Under 5 | Over 5, Under 4 | Over 6, Under 3 | Over 7, Under 2 |
+|---|---|---|---|---|
+| Volatility 10, 25, 50, 75; 15, 25, 30, 90 (1s); Jump 10, 25, 50 | +96% / 2.3% | +143% / 3.0% | +221% / 3.9% | +372% / 5.7% |
+| Volatility 50, 75 (1s) | +93% / 3.5% | +139% / 4.4% | +215% / 5.7% | +359% / 8.3% |
+| Volatility 100, 100 (1s) | +93% / 3.8% | +138% / 4.8% | +213% / 6.3% | +355% / 9.1% |
+| Volatility 10 (1s) | +92% / 4.3% | +137% / 5.2% | +211% / 6.9% | +351% / 9.9% |
+
+Quotes change: Volatility 10 (1s) was among the cheapest on 26 December. Autopilot asks for fresh quotes and trades unproven setups only where the cut is lowest.
+
+Backtest: the 12 best setups per mode were chosen on one day of ticks and traded on the next 24 hours (all 13 volatility indices, no gaps).
+
+| Mode | Win rate | Per 100 bet (standard error) | Setups still profitable |
+|---|---|---|---|
+| 95% Payout | 49.9% | -2.5 (0.3) | 0 of 12 |
+| Big Win | 37.6% | -3.3 (0.2) | 0 of 12 |
+| Jackpot | 20.0% | -5.9 (0.3) | 0 of 12 |
+
+One round on a balance of 1,000, first stake 2, take profit 20, stop loss 20:
+
+| Mode | Staking | Rounds reaching take profit | Average round |
+|---|---|---|---|
+| 95% Payout | flat | 35% | -5.09 |
+| 95% Payout | martingale, 2 raises | 42% | -1.99 |
+| Big Win | martingale, 2 raises | 41% | -2.43 |
+| Jackpot | martingale, 2 raises | 40% | -2.59 |
+
+With 2 raises a round is shorter (28 trades instead of 102), so less money passes Deriv's cut. A bigger payout per win does not make the average positive: the win rate falls by more. Digit Analyser strategies on 62,313 decisions of the same day: 95% payout -2.4, Big win -3.4, Jackpot -5.8 per 100 bet.
+
+Script: `docs/research/high-payout-backtest.mjs`.

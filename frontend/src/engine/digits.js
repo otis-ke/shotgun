@@ -1,11 +1,12 @@
 // Live last-digit analysis of one market: distribution, runs, a prediction for the next tick, and an honest score of it.
-import { accountPlan, CONTRACTS, settled, tickFeatures } from './autopilot.js'
+import { accountPlan, CONTRACTS, ladder, pctOf, settled, tally, tickFeatures } from './autopilot.js'
 
 const KEEP = 1000, WARMUP = 500, PRIOR = 200
 const BET_PRIOR = 5000   // when choosing a bet, recent digits count against this many fair ones: believing them more made the bot chase luck into bets with a bigger cut
 const now = () => Date.now() / 1000
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-export const SHOWN = ['even', 'odd', 'over4', 'under5', 'over1', 'under8', 'over0', 'under9']
+const CORE = ['even', 'odd', 'over4', 'under5', 'over1', 'under8', 'over0', 'under9']
+export const SHOWN = ['even', 'odd', 'over4', 'under5', 'over5', 'under4', 'over6', 'under3', 'over7', 'under2', 'over1', 'under8', 'over0', 'under9']
 
 /** Probability that fair digits look at least this uneven (chi-square, 9 degrees of freedom, Wilson-Hilferty). */
 export function unevenness(counts) {
@@ -60,10 +61,13 @@ export function analyse(digits, payouts = {}) {
 }
 
 export const STRATEGIES = {
-  smart: { name: 'Smart pick', bets: SHOWN, about: 'Weighs recent digits against Deriv\'s cut on all eight bets, every tick.' },
-  safe: { name: 'High win rate', bets: ['over0', 'under9', 'over1', 'under8'], about: 'Over 0/1 and Under 8/9. Wins 8 or 9 times in 10, small profit each.' },
-  parity: { name: 'Even / Odd', bets: ['even', 'odd'], about: 'Follows the next-tick prediction from recent digit runs.' },
-  half: { name: 'Over 4 / Under 5', bets: ['over4', 'under5'], about: 'Bets on the half of the digits that came up more.' },
+  high: { name: '95% payout', pays: '+95%', bets: ['even', 'odd', 'over4', 'under5'], about: 'Best of Even, Odd, Over 4 and Under 5. One win pays back almost one loss.' },
+  big: { name: 'Big win', pays: '+143% to +221%', bets: ['over5', 'under4', 'over6', 'under3'], about: 'Wins 3 or 4 times in 10, and each win pays more than a loss costs.' },
+  jackpot: { name: 'Jackpot', pays: '+372%', bets: ['over7', 'under2'], about: 'Wins 2 times in 10. Long losing runs are normal.' },
+  smart: { name: 'Smart pick', pays: '+9% to +95%', flat: true, bets: CORE, about: 'Weighs recent digits against Deriv\'s cut on all eight bets, every tick.' },
+  safe: { name: 'High win rate', pays: '+9% to +23%', flat: true, bets: ['over0', 'under9', 'over1', 'under8'], about: 'Over 0/1 and Under 8/9. Wins 8 or 9 times in 10, but one loss can wipe out 4 to 11 wins.' },
+  parity: { name: 'Even / Odd', pays: '+95%', bets: ['even', 'odd'], about: 'Follows the next-tick prediction from recent digit runs.' },
+  half: { name: 'Over 4 / Under 5', pays: '+95%', bets: ['over4', 'under5'], about: 'Bets on the half of the digits that came up more.' },
 }
 /** The digits that win a bet. */
 export const winners = (id) => [...Array(10).keys()].filter((d) => CONTRACTS[id].win({ digit: [0, d] }, 0))
@@ -84,8 +88,8 @@ export class DigitFeed {
   }
 
   /** One at a time: Deriv stops answering quotes sent in bursts. */
-  async quoteAll(symbol, stake = 10) {
-    for (const id of SHOWN) {
+  async quoteAll(symbol, stake = 10, ids = SHOWN) {
+    for (const id of ids) {
       if (symbol !== this.symbol) return
       try { const p = await this.exe.quote(symbol, CONTRACTS[id].contract, CONTRACTS[id].direction, stake); if (symbol === this.symbol) this.payouts[id] = p } catch { /* not sold here */ }
       await new Promise((r) => setTimeout(r, 200))
@@ -110,20 +114,21 @@ export class DigitFeed {
   }
 }
 
-export const TRADER_DEFAULTS = { strategy: 'smart', stake_pct: 0.2, take_profit_pct: 2, stop_loss_pct: 2, auto_restart: true, max_trades: 500 }
-const LIMITS = { stake_pct: [0.01, 2], take_profit_pct: [0.1, 50], stop_loss_pct: [0.1, 10], max_trades: [1, 5000] }
+export const TRADER_DEFAULTS = { strategy: 'high', staking: 'martingale', max_steps: 2, stake_pct: 0.2, take_profit_pct: 2, stop_loss_pct: 2, auto_restart: true, max_trades: 500 }
+const LIMITS = { stake_pct: [0.01, 2], take_profit_pct: [0.1, 50], stop_loss_pct: [0.1, 10], max_steps: [1, 8], max_trades: [1, 5000] }
 const refuse = (m) => { throw Object.assign(new Error(m), { status: 400 }) }
 export function checkTrader(c) {
   for (const k of Object.keys(c)) if (!(k in TRADER_DEFAULTS)) refuse(`unknown setting ${k}`)
   if (!Object.hasOwn(STRATEGIES, c.strategy)) refuse('choose a strategy')
   if (typeof c.auto_restart !== 'boolean') refuse('auto restart must be on or off')
   for (const [k, [lo, hi]] of Object.entries(LIMITS)) if (typeof c[k] !== 'number' || !(c[k] >= lo && c[k] <= hi)) refuse(`${k.replaceAll('_', ' ')} must be between ${lo} and ${hi}`)
-  if (!Number.isInteger(c.max_trades)) refuse('max trades must be a whole number')
+  if (!['flat', 'martingale'].includes(c.staking)) refuse('staking must be flat or martingale')
+  for (const k of ['max_steps', 'max_trades']) if (!Number.isInteger(c[k])) refuse(`${k.replaceAll('_', ' ')} must be a whole number`)
   if (c.stake_pct >= c.stop_loss_pct) refuse('the stake must be smaller than the stop loss')
   return c
 }
 
-/** Trades the analyser's best bet on the market being watched, one trade at a time with a flat stake.
+/** Trades the analyser's best bet on the market being watched, one trade at a time. Martingale raises are bounded by the stop loss.
     Its picks are not proven to beat Deriv's cut, so it runs on practice and demo accounts only. */
 export class DigitTrader {
   constructor({ feed, client, exe, store, risk, bus, busy }) {
@@ -138,7 +143,9 @@ export class DigitTrader {
     this.store.setKv('digit_bot', cfg)
     return cfg
   }
-  sizing() { return accountPlan({ ...this.config(), staking: 'flat', max_steps: 0 }, this.client, this.risk) }
+  /** Low-paying strategies stay flat: a raise could not recover their losses. */
+  staking() { const c = this.config(); return STRATEGIES[c.strategy].flat ? 'flat' : c.staking }
+  sizing() { const c = this.config(); return accountPlan({ ...c, staking: this.staking(), contracts: STRATEGIES[c.strategy].bets }, this.client, this.risk) }
   get real() { return !this.client.health.is_virtual }
   say(note, log = false) { this.note = note; if (log) this.store.audit('digit bot', note); this.bus.publish('digits', { note }) }
 
@@ -146,7 +153,7 @@ export class DigitTrader {
     const d = this.feed.status(), c = this.config(), pick = d.n ? bestBet(d.rows, c.strategy) : null
     return { ...d, pick: pick && { ...pick, wins_on: winners(pick.id) },
       bot: { running: this.running, note: this.note, config: c, real: this.real, session: this.session, plan: this.session?.round?.plan || this.sizing(),
-        strategies: Object.fromEntries(Object.entries(STRATEGIES).map(([k, { name, about }]) => [k, { name, about }])) } }
+        strategies: Object.fromEntries(Object.entries(STRATEGIES).map(([k, { name, about, pays, flat }]) => [k, { name, about, pays, flat: !!flat }])) } }
   }
 
   start() {
@@ -158,7 +165,7 @@ export class DigitTrader {
     if (!ok) refuse(why)
     if (!this.feed.symbol) refuse('choose a market first')
     this.running = true
-    this.session = { started: now(), ended: null, reason: null, pnl: 0, trades: 0, wins: 0, staked: 0, round: null, rounds: [], curve: [0], trail: [], placing: null }
+    this.session = { started: now(), ended: null, reason: null, pnl: 0, trades: 0, wins: 0, staked: 0, won: 0, lost: 0, round: null, rounds: [], curve: [0], trail: [], placing: null }
     this.say(`Started on ${this.feed.symbol}`, true)
     const id = ++this.runId
     this.loop(id).catch((e) => { console.error('digit bot', e); if (id === this.runId) this.stop(`stopped after an error: ${e.message}`) })
@@ -200,10 +207,10 @@ export class DigitTrader {
         if (!p) { await sleep(1000); continue }
         if (p.problem) return this.stop(`stopped: ${p.problem}`)
         this.say('Checking Deriv\'s payouts for your stake')
-        await this.feed.quoteAll(this.feed.symbol, p.base)
+        await this.feed.quoteAll(this.feed.symbol, p.base, STRATEGIES[c.strategy].bets)
         if (!live()) return
         if (!Object.keys(this.feed.payouts).length) { this.say('No digit payouts from Deriv for this market yet. Trying again.'); await sleep(5000); continue }
-        this.session.round = { n: this.session.rounds.length + 1, plan: p, pnl: 0, trades: 0 }
+        this.session.round = { n: this.session.rounds.length + 1, plan: p, pnl: 0, trades: 0, step: 0 }
         seen = this.feed.epoch
       }
       if (this.feed.epoch <= seen) { await sleep(50); continue }   // decide only on a tick that has just arrived
@@ -215,9 +222,11 @@ export class DigitTrader {
   }
 
   async trade(x, id) {
-    const s = this.session, r = s.round, spec = CONTRACTS[x.id], stake = r.plan.base
+    const s = this.session, r = s.round, spec = CONTRACTS[x.id], steps = ladder({ staking: this.staking(), base_stake: r.plan.base, max_steps: r.plan.steps }, x.payout)
+    if (steps[r.step] > Math.round((r.plan.stop_loss + r.pnl) * 100) / 100) r.step = 0   // never risk more than what is left of the stop loss
+    const step = r.step, stake = steps[step]
     s.placing = { label: x.label, stake }
-    this.say(`Trading ${x.label}, stake ${stake.toFixed(2)}`)
+    this.say(`Trading ${x.label}, stake ${stake.toFixed(2)}${step ? `, recovery step ${step}` : ''}`)
     try {
       const res = await this.exe.execute({ bot_id: 'digits', symbol: this.feed.symbol, direction: spec.direction, contract: spec.contract, stake, confidence: null,
         payout_assumption: (x.payout * 0.99) / 0.95, features: { bet: x.id, chance: x.chance, ev: x.ev } })
@@ -226,16 +235,19 @@ export class DigitTrader {
         const no = `Not bought: ${res.message}`
         if (id === this.runId) this.say(no, this.refused !== no)
         this.refused = no
+        if (res.status === 'RISK_REJECTED') r.step = 0
         await sleep(res.status === 'RISK_REJECTED' ? 5000 : 1500)
         return
       }
       const profit = t.profit || 0, digit = t.exit_spot == null || this.feed.dec == null ? null : +(+t.exit_spot).toFixed(this.feed.dec).at(-1)
       s.trades++; s.wins += profit > 0 ? 1 : 0; s.staked = +(s.staked + stake).toFixed(2); s.pnl = +(s.pnl + profit).toFixed(2)
       r.trades++; r.pnl = +(r.pnl + profit).toFixed(2)
-      s.trail = [{ id: t.contract_id, ts: now(), label: x.label, digit, stake, profit }, ...s.trail].slice(0, 20)
+      r.step = profit > 0 || step >= steps.length - 1 ? 0 : step + 1
+      tally(s, profit)
+      s.trail = [{ id: t.contract_id, ts: now(), label: x.label, digit, stake, profit, margin: profit / stake, step }, ...s.trail].slice(0, 20)
       s.curve.push(s.pnl)
       if (s.curve.length > 400) s.curve = s.curve.filter((_, i) => i % 2 === 0 || i === s.curve.length - 1)
-      if (id === this.runId) this.say(`${profit > 0 ? 'Won' : 'Lost'} ${Math.abs(profit).toFixed(2)} on ${x.label}${digit == null ? '' : `: the digit was ${digit}`}`)
+      if (id === this.runId) this.say(`${profit > 0 ? 'Won' : 'Lost'} ${Math.abs(profit).toFixed(2)} (${pctOf(profit, stake)} of the stake) on ${x.label}${digit == null ? '' : `: the digit was ${digit}`}`)
       else if (s === this.session && !this.running) this.say(this.summary())   // it was open when the bot stopped
     } finally { s.placing = null; this.bus.publish('digits', {}) }
   }
