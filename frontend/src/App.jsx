@@ -3,6 +3,7 @@ import { api, connectEvents, session, fmt, STATIC } from './api'
 import Dashboard from './dashboard/Dashboard'
 import Autopilot from './autopilot/Autopilot'
 import Digits from './digits/Digits'
+import Trade from './trade/Trade'
 import Bots from './bots/Bots'
 import Charts from './charts/Charts'
 import Analytics from './analytics/Analytics'
@@ -21,7 +22,7 @@ const Live = createContext(null)
 export const useLive = () => useContext(Live)
 
 const PAGES = [
-  ['dashboard', 'Dashboard', Dashboard], ...(STATIC ? [['autopilot', 'Autopilot', Autopilot], ['digits', 'Digit Analyser', Digits]] : []), ['bots', 'Bot Center', Bots], ['signals', 'Signals', Signals],
+  ['dashboard', 'Dashboard', Dashboard], ...(STATIC ? [['trade', 'Trade', Trade], ['autopilot', 'Autopilot', Autopilot], ['digits', 'Digit Analyser', Digits]] : []), ['bots', 'Bot Center', Bots], ['signals', 'Signals', Signals],
   ['charts', 'Charts & Analysis', Charts], ['backtest', 'Backtesting', Backtest], ['analytics', 'Analytics', Analytics],
   ['history', 'Trade History', History], ['logs', 'Activity Log', Logs], ['settings', 'Settings', Settings],
   ['admin', 'Admin', Admin, true],

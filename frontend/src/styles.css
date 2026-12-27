@@ -153,6 +153,19 @@ pre { white-space: pre-wrap; word-break: break-word; font: 12px var(--mono); mar
 .margins { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; } .margins > div { background: var(--panel-2); border-radius: 8px; padding: 9px 11px; } .margins span { display: block; font-size: 11px; color: var(--muted); } .margins b { font: 600 17px var(--mono); }
 .trail table { font-size: 12px; } .trail th { position: sticky; top: 0; background: var(--panel); } .trail .step { margin-left: 6px; color: var(--warn); }
 
+/* Trade page */
+.source { display: inline-flex; align-items: center; gap: 7px; font: 12px var(--mono); color: var(--warn); } .source i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; } .source.ok { color: var(--up); } .source.ok i { animation: blink 1.4s infinite; }
+.trade-grid { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; } .trade-grid .col { display: grid; gap: 16px; min-width: 0; } .wide { width: 100%; }
+.fam { margin-bottom: 10px; } .fam > span { font-size: 11px; color: var(--muted); } .fam > div, .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+.fam button, .chip-row button, .digits button { border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); border-radius: 8px; padding: 7px 11px; font-size: 13px; cursor: pointer; } .fam button:hover, .chip-row button:hover, .digits button:hover { border-color: var(--accent); }
+.fam button[aria-pressed=true], .digits button[aria-pressed=true] { background: rgba(76,156,255,.22); border-color: var(--accent); color: #fff; } .about { margin: 12px 0; color: #a7b3c3; }
+.digits { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 5px; margin-bottom: 12px; } .digits button { padding: 9px 0; font: 600 15px var(--mono); } .digits.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.join { display: flex; gap: 6px; } .join input { min-width: 0; flex: 1; } .chip-row { margin: 10px 0; }
+.sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; } .buy { display: flex; flex-direction: column; align-items: center; gap: 3px; border: 0; border-radius: 12px; padding: 14px 10px; color: #fff; cursor: pointer; transition: transform .12s, filter .12s; } .buy:hover:not(:disabled) { transform: translateY(-2px); filter: brightness(1.12); } .buy:disabled { opacity: .55; cursor: default; }
+.buy b { font-size: 16px; } .buy strong { font: 700 22px var(--mono); } .buy span, .buy em { font-size: 12px; font-style: normal; opacity: .92; text-align: center; } .go-up { background: linear-gradient(160deg, #128a63, #0c5f45); } .go-down { background: linear-gradient(160deg, #b8324f, #7d2036); }
+.pos { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); } .pos > div { flex: 1; min-width: 0; } .pos b, .pos span { display: block; } .pos span { font-size: 12px; color: var(--muted); } .pos .num { text-align: right; } .pos .num b { font-family: var(--mono); }
+@media (max-width: 1100px) { .trade-grid { grid-template-columns: 1fr; } .trade-grid .col { display: contents; } .trade-grid .ticket { order: 1; } .trade-grid .col > :nth-child(n+2) { order: 2; } }
+
 /* Logo and login page */
 .logo { flex: none; } .logo-ring { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 78 22; transform-origin: center; animation: spin 14s linear infinite; }
 .logo-bar { stroke-width: 2; stroke-linecap: round; transform-origin: center; animation: grow .7s cubic-bezier(.2,1.4,.4,1) backwards; } .logo-bar.b1 { stroke: var(--down); fill: var(--down); } .logo-bar.b2 { stroke: var(--accent); fill: var(--accent); animation-delay: .12s; } .logo-bar.b3 { stroke: var(--up); fill: var(--up); animation-delay: .24s; }

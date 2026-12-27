@@ -149,6 +149,14 @@ export function bollinger(values, n = 20, k = 2) {
   })
 }
 
+/** Proof of where prices come from: Deriv's own server and the time it stamped on the newest price. */
+export function SourceNote() {
+  const [s, setS] = useState(null)
+  useEffect(() => { const f = () => api('/source').then(setS).catch(() => {}); f(); const t = setInterval(f, 1500); return () => clearInterval(t) }, [])
+  const age = s?.at ? Math.max(0, Math.round(Date.now() / 1000 - s.at)) : null, ok = s?.connected && age != null && age < 15
+  return <span className={`source ${ok ? 'ok' : ''}`} title={s ? `${s.prices.toLocaleString()} price messages received from ${s.host} since you opened the app` : ''}><i />{!s?.connected ? 'Reconnecting to Deriv…' : `Live from Deriv${age == null ? '' : ` · price ${age < 2 ? 'now' : `${age}s ago`}`}`}</span>
+}
+
 /** What a win brings in against what a loss costs: the number that decides whether a win rate is good enough. */
 export function Margins({ s, cur }) {
   if (!s?.trades) return null

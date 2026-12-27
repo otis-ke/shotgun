@@ -8,6 +8,7 @@ import { DerivClient, listAccounts, otpUrl, PUBLIC_WS_URL, REST_URL } from './de
 import { ExecutionEngine } from './execution.js'
 import { computeAll } from './indicators.js'
 import { Autopilot } from './autopilot.js'
+import { barrierChoices, GROUPS, manualProposal, offered, pointChoices, TYPE_INFO } from './catalogue.js'
 import { DigitFeed, DigitTrader } from './digits.js'
 import { JOBS } from './jobs.js'
 import { PAPER_ACCOUNT, PaperClient } from './paper.js'
@@ -203,7 +204,7 @@ const on = (method, pattern, fn) => routes.push([method, new RegExp(`^${pattern.
 const CLOSED = ['won', 'lost', 'sold']
 
 on('GET', '/site', () => ({ brand: CONFIG.brand, tagline: CONFIG.tagline, support_email: CONFIG.supportEmail,
-  signup_url: signupUrl(), oauth_app_id: oauthAppId(), oauth_ready: !!oauthAppId(), static: true }))
+  signup_url: signupUrl(), oauth_app_id: oauthAppId(), oauth_ready: !!oauthAppId(), affiliate: CONFIG.affiliate || null, static: true }))
 
 on('PUT', '/site/oauth-app-id', ({ body }) => {
   setItem(OAUTH_APP_ID_KEY, cleanAppId(body.app_id))
@@ -469,6 +470,33 @@ on('POST', '/trades/manual', async ({ body }) => {
   if (!res.ok) fail(400, res.message)
   return res
 })
+
+// ---------- the Trade page: every contract type Deriv sells on a market ----------
+on('GET', '/trade/contracts', async ({ query }) => {
+  const r = await rt()
+  try { return { groups: Object.fromEntries(Object.entries(offered(await r.exe.contractsFor(query.get('symbol')))).map(([k, o]) => [k, { ...o, name: GROUPS[k].name, about: GROUPS[k].about, sides: GROUPS[k].sides, needs: GROUPS[k].needs, open: !!GROUPS[k].open }])) } } catch (e) { fail(e.status || 503, e.message) }
+})
+/** Deriv's live price for each side: what a win pays, and how often it must win to break even. */
+on('POST', '/trade/quotes', async ({ body }) => {
+  const r = await rt(), out = []
+  for (const type of (body.types || []).slice(0, 2)) {
+    try {
+      const p = manualProposal({ ...body, type }), q = await r.client.proposal({ ...p, currency: r.client.health.currency || 'USD' }), ask = +q.ask_price, payout = +q.payout || 0, d = q.contract_details || {}
+      out.push({ type, ask, payout, margin: payout ? payout / ask - 1 : null, breakeven: payout ? ask / payout : null, text: q.longcode, spot: +q.spot, at: +q.spot_time,
+        commission: q.commission ?? null, max_payout: d.maximum_payout ?? null, max_ticks: d.maximum_ticks ?? null, band: d.tick_size_barrier_percentage ?? null, units: q.display_number_of_contracts ?? null, barrier: d.barrier ?? null, high: d.high_barrier ?? null, low: d.low_barrier ?? null,
+        choices: q.barrier_choices || null, per_point: q.payout_choices?.map(Number) || null })
+    } catch (e) { out.push({ type, error: String(e.message).replace(/^\w+: /, ''), choices: barrierChoices(e.message), per_point: pointChoices(e.message) }) }
+  }
+  return out
+})
+on('POST', '/trade/buy', async ({ body }) => {
+  const p = manualProposal(body), r = await rt(), up = TYPE_INFO[body.type].up
+  const res = await r.exe.execute({ bot_id: 'manual', manual: true, symbol: p.symbol, direction: up ? 'UP' : 'DOWN', stake: p.amount, proposal: p, payout_assumption: +body.expected_margin || 0, features: { contract: p } })
+  if (!res.ok) fail(400, res.status === 'PAYOUT_TOO_LOW' ? 'the payout dropped more than 5% before the trade was placed, so nothing was bought. Try again.' : res.message)
+  return res
+})
+/** Where the prices on screen come from, and how old the newest one is. */
+on('GET', '/source', async () => { const h = (await rt()).client.health; return { host: 'api.derivws.com', connected: h.connected, at: h.last_price_at ?? null, prices: h.prices ?? 0 } })
 
 on('POST', '/trades/:cid/sell', async ({ p }) => {
   const r = await rt()

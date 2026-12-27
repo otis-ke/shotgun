@@ -34,6 +34,7 @@ jobs:
           VITE_BASE: ${{ vars.SITE_BASE || '/' }}
           # Public OAuth client id (not a secret). Override it under Settings -> Secrets and variables -> Actions -> Variables
           VITE_DERIV_APP_ID: ${{ vars.DERIV_APP_ID || '35m0rqKXcl9cxBN99Qhx5' }}
+          VITE_DERIV_AFFILIATE_TOKEN: ${{ vars.DERIV_AFFILIATE_TOKEN || '' }}
           VITE_BRAND_NAME: ${{ vars.BRAND_NAME || 'Otis Trade' }}
         run: npm run build
       - uses: actions/upload-pages-artifact@v3

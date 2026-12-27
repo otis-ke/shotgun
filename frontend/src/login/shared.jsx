@@ -13,7 +13,7 @@ const BASE = import.meta.env.BASE_URL
 /** Send the browser to Deriv's own login page. */
 export async function goToDeriv(site, signup = false) {
   flag.set(SIGNED_OUT, false)
-  location.assign(site.static ? await authorizeUrl({ clientId: site.oauth_app_id, redirect: redirectUri(), signup }) : signup ? site.signup_url : site.oauth_url)
+  location.assign(site.static ? await authorizeUrl({ clientId: site.oauth_app_id, redirect: redirectUri(), signup, affiliate: site.affiliate }) : signup ? site.signup_url : site.oauth_url)
 }
 
 export function Logo({ size = 40, busy = false }) {

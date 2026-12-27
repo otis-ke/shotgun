@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, fmt } from '../api'
 import { useLive } from '../App'
-import { Action, Card, Curve, Kpi, Margins, pnlCls, Trail, useApi } from '../components'
+import { Action, Card, Curve, Kpi, Margins, pnlCls, SourceNote, Trail, useApi } from '../components'
 
 const pct = (x, d = 1) => (x == null ? '—' : `${(x * 100).toFixed(d)}%`)
 
@@ -84,7 +84,7 @@ export default function Digits() {
   const p = d?.prediction, hi = d?.counts && Math.max(...d.counts), lo = d?.counts && Math.min(...d.counts)
   return (
     <>
-      <div className="row between"><h1>Digit Analyser</h1>
+      <div className="row between"><h1>Digit Analyser</h1><SourceNote />
         <label className="row">Market <select value={symbol || ''} disabled={d?.bot.running} onChange={(e) => { setD(null); setSymbol(e.target.value) }}>{(list.length ? list : [{ symbol: symbol || '', name: symbol || 'Loading…' }]).map((s) => <option key={s.symbol} value={s.symbol}>{s.name}</option>)}</select></label></div>
       {err && <div className="alert err">{err}</div>}
       {!d?.n ? !err && <div className="card empty">Loading the last 1,000 ticks…</div> : <>

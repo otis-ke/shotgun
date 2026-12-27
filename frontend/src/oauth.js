@@ -21,13 +21,13 @@ export async function codeChallenge(verifier) {
 export const redirectUri = (loc = globalThis.location, base = import.meta.env?.BASE_URL || '/') => `${loc.origin}${base}`
 
 /** Builds the Deriv login URL and remembers the PKCE verifier and CSRF state for the return trip. */
-export async function authorizeUrl({ clientId, redirect, signup = false, storage = globalThis.sessionStorage, now = Date.now() }) {
+export async function authorizeUrl({ clientId, redirect, signup = false, affiliate = null, storage = globalThis.sessionStorage, now = Date.now() }) {
   if (!clientId) throw new Error('this site has no Deriv app id yet')
   const state = randomString(), verifier = randomString()
   storage.setItem(PENDING, JSON.stringify({ state, verifier, redirect, clientId, at: now }))
   const q = new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: redirect, scope: OAUTH.scope,
     state, code_challenge: await codeChallenge(verifier), code_challenge_method: 'S256' })
-  if (signup) q.set('prompt', 'registration')
+  if (signup) { q.set('prompt', 'registration'); if (affiliate) { q.set('t', affiliate); q.set('utm_medium', 'affiliate') } }
   return `${OAUTH.authorizeUrl}?${q}`
 }
 

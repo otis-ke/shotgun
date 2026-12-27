@@ -139,6 +139,8 @@ export class DerivClient {
   }
 
   dispatch(msg) {
+    const spot = msg.tick?.epoch ?? msg.ohlc?.epoch ?? msg.proposal?.spot_time ?? msg.history?.times?.at(-1)   // when Deriv stamped the newest price received
+    if (spot) { this.health.last_price_at = Math.max(this.health.last_price_at || 0, +spot); this.health.prices = (this.health.prices || 0) + 1 }
     const p = msg.req_id != null ? this.pending.get(msg.req_id) : null
     if (p) { this.pending.delete(msg.req_id); clearTimeout(p.timer); p.resolve(msg); return }
     const subId = msg.subscription?.id

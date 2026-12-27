@@ -48,7 +48,7 @@ const now = () => Date.now() / 1000
 const uid = () => (crypto.randomUUID ? crypto.randomUUID().replaceAll('-', '') : `${Date.now()}${Math.random().toString(16).slice(2)}`)
 const f = (v) => { const x = parseFloat(v); return Number.isFinite(x) ? x : null }
 const UNRESOLVED = ['PENDING', 'SENT', 'UNKNOWN']
-const UP_TYPES = ['CALL', 'MULTUP', 'DIGITOVER', 'DIGITEVEN', 'ONETOUCH']
+const UP_TYPES = ['CALL', 'MULTUP', 'DIGITOVER', 'DIGITEVEN', 'ONETOUCH', 'CALLE', 'HIGHER', 'DIGITMATCH', 'EXPIRYRANGE', 'RANGE', 'ASIANU', 'TICKHIGH', 'RUNHIGH', 'RESETCALL', 'ACCU', 'TURBOSLONG', 'VANILLALONGCALL']
 
 export class ExecutionEngine {
   constructor(client, store, risk, memory, bus) {
@@ -117,22 +117,22 @@ export class ExecutionEngine {
     if (req.signal_id != null && this.store.where('orders', (o) => o.signal_id === req.signal_id).length) return res(false, 'DUPLICATE', 'signal already has an order')
     let bal = this.client.account.balance
     try { bal = (await this.client.balance()).balance; this.client.account.balance = bal } catch { /* use cached */ }
-    const rd = this.risk.check({ balance: bal, symbol: req.symbol, loginid: this.client.health.loginid, botMaxStake: req.max_stake, stake: req.stake ?? null, rounds: ROUND_BOTS.includes(req.bot_id) })
+    const rd = this.risk.check({ balance: bal, symbol: req.symbol, loginid: this.client.health.loginid, botMaxStake: req.max_stake, stake: req.stake ?? null, rounds: !!req.manual || ROUND_BOTS.includes(req.bot_id) })   // your own trades have no losing-streak cooldown either
     if (!rd.approved) return res(false, 'RISK_REJECTED', rd.reasons.join('; '), { details: rd })
     const spec = { family: 'rise_fall', ...req.contract }
     let payload
-    try { payload = buildProposal(spec, req.direction, req.symbol, rd.stake, this.client.health.currency || 'USD', req.atr) } catch (e) {
+    try { payload = req.proposal ? { ...req.proposal, amount: rd.stake, currency: this.client.health.currency || 'USD' } : buildProposal(spec, req.direction, req.symbol, rd.stake, this.client.health.currency || 'USD', req.atr) } catch (e) {
       return res(false, 'INVALID', e.message)
     }
     let prop
     try {
-      const na = await this.checkAvailable(req.symbol, payload.contract_type, spec)
+      const na = req.proposal ? null : await this.checkAvailable(req.symbol, payload.contract_type, spec)   // a manual proposal was built from Deriv's catalogue, and Deriv checks it again
       if (na) return res(false, 'UNAVAILABLE', na)
       prop = await this.client.proposal(payload)
     } catch (e) { return res(false, 'PROPOSAL_FAILED', e.message) }
     const ask = +prop.ask_price, payout = +(prop.payout || 0)
     if (ask > rd.stake + 0.01) return res(false, 'RISK_REJECTED', `ask ${ask} exceeds approved stake ${rd.stake}`)
-    if (spec.family !== 'multiplier') {
+    if (spec.family !== 'multiplier' && !(req.proposal && !payout)) {
       const ratio = ask ? (payout - ask) / ask : 0
       if (ratio < (req.payout_assumption ?? 0.9) * 0.95) {
         return res(false, 'PAYOUT_TOO_LOW', `payout ratio ${ratio.toFixed(3)} below assumed ${(req.payout_assumption ?? 0.9).toFixed(3)}; edge estimate no longer valid`)
@@ -197,7 +197,7 @@ export class ExecutionEngine {
   async applyPoc(poc) {
     const cid = String(poc.contract_id)
     const done = !!poc.is_sold || ['won', 'lost', 'sold'].includes(poc.status)
-    if (!done) { this.bus.publish('contract_update', { contract_id: cid, profit: poc.profit, current_spot: poc.current_spot, status: 'open' }); return }
+    if (!done) { this.bus.publish('contract_update', { contract_id: cid, profit: poc.profit == null ? null : +poc.profit, current_spot: poc.current_spot, entry_spot: poc.entry_spot, ticks: poc.tick_count ?? poc.tick_passed ?? null, can_sell: !!poc.is_valid_to_sell, bid: poc.bid_price == null ? null : +poc.bid_price, status: 'open' }); return }
     const profit = +(poc.profit || 0)
     let status = poc.status || (profit > 0 ? 'won' : 'lost')
     if (status === 'sold') status = profit > 0 ? 'won' : 'lost'

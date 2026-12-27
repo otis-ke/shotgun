@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, fmt } from '../api'
 import { useLive } from '../App'
-import { Action, Card, Curve, Kpi, Margins, pnlCls, Trail, useApi } from '../components'
+import { Action, Card, Curve, Kpi, Margins, pnlCls, SourceNote, Trail, useApi } from '../components'
 
 const HIGH = ['high_payout', 'big_win', 'jackpot']
 const ICONS = { high_payout: '95', big_win: '×2', jackpot: '×4', low_cost: '◎', even_odd: '½', over_under: '⇅', rise_fall: '↗', price_action: '▮', all: '✦' }
@@ -31,7 +31,7 @@ export default function Autopilot() {
   return (
     <>
       <div className="row between"><h1>Autopilot <span className="muted">{bot.name}</span></h1>
-        <span className="row">{!a.running ? <Action className="btn primary" onClick={start} onDone={reload}>Start Autopilot</Action>
+        <span className="row"><SourceNote />{!a.running ? <Action className="btn primary" onClick={start} onDone={reload}>Start Autopilot</Action>
           : <Action className="btn bad" onClick={() => api('/autopilot/stop', { method: 'POST' })} onDone={reload}>Stop</Action>}</span></div>
       <div className={`alert ${a.running ? 'info' : 'warn'}`} role="status">{a.note}{a.scanning && ` (${a.scanning.done}/${a.scanning.total || '…'} markets)`}</div>
       <h2 className="sec">Big profit modes</h2>

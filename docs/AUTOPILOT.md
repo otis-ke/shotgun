@@ -177,3 +177,16 @@ One round on a balance of 1,000, first stake 2, take profit 20, stop loss 20:
 With 2 raises a round is shorter (28 trades instead of 102), so less money passes Deriv's cut. A bigger payout per win does not make the average positive: the win rate falls by more. Digit Analyser strategies on 62,313 decisions of the same day: 95% payout -2.4, Big win -3.4, Jackpot -5.8 per 100 bet.
 
 Script: `docs/research/high-payout-backtest.mjs`.
+
+## Trade page: manual trading (27 Dec 2026)
+
+`frontend/src/trade/Trade.jsx`, `engine/catalogue.js` (what each contract needs), `engine/paper.js` (practice settlement). A market offers only what Deriv's `contracts_for` lists. Payouts are live quotes, asked again every 3 seconds; a purchase is refused if the payout fell more than 5%. Risk limits apply, except the losing-streak cooldown and daily profit target. Real accounts confirm every trade.
+
+- Types: Rise/Fall (also with equal wins), Higher/Lower, Touch/No Touch, Even/Odd, Over/Under, Matches/Differs, Ends In/Out, Stays In/Goes Out, Asian, High/Low Tick, Only Ups/Downs, Reset, Accumulators, Multipliers, Turbos, Vanillas. Not offered: deal cancellation, take profit on turbos.
+- Practice settlement was replayed on a day of Volatility 10 ticks: the fixed-payout types returned 0 to 11 less than each 100 staked, as Deriv's cut predicts. Multipliers match Deriv's quoted take profit, stop loss and stop out prices. Accumulator growth is assumed to start on the first tick after entry; Deriv's own settlement decides on demo and real accounts.
+- Data check: price and last-1,000-digit shares on screen were identical to a separate Deriv request, 5 of 5 times. Every price, quote and candle comes from `api.derivws.com`; "Live from Deriv" shows the age of the newest one.
+- Tested with practice money. Buying and closing on a signed-in Deriv demo account is not tested yet.
+
+## Earning from other users
+
+Deriv's API terms allow customers to use the app. Deriv documents an app markup of up to 3% of the payout and partner commission (repository variable `DERIV_AFFILIATE_TOKEN` adds the partner token to "Create a Deriv account"). It documents no share of users' profits. Its terms limit caching of its data to 24 hours, and its partner guide forbids promising income or profit.
