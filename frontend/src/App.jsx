@@ -13,7 +13,9 @@ import Logs from './history/Logs'
 import Settings from './settings/Settings'
 import Admin from './settings/Admin'
 import { readOAuthRedirect } from './credentials'
-import { authorizeUrl, finishLogin, readCallback, redirectUri } from './oauth'
+import { readCallback } from './oauth'
+import Login from './login/Login'
+import { CookieNotice, flag, goToDeriv, Logo, PolicyLinks, SIGNED_OUT } from './login/shared'
 
 const Live = createContext(null)
 export const useLive = () => useContext(Live)
@@ -30,94 +32,6 @@ function useSite() {
   const load = useCallback(() => api('/site').then((s) => { setSite(s); document.title = s.brand }).catch(() => {}), [])
   useEffect(() => { load() }, [load])
   return [site, load]
-}
-
-// Returning visitors skip the login screen: Deriv's OAuth page sends anyone already signed in to
-// Deriv straight back here with fresh tokens. An explicit sign-out turns this off until the next login.
-const flag = {
-  get: (k) => { try { return localStorage.getItem(k) === '1' } catch { return false } },
-  set: (k, on) => { try { on ? localStorage.setItem(k, '1') : localStorage.removeItem(k) } catch { /* ignore */ } },
-}
-const RETURNING = 'ot:returning', SIGNED_OUT = 'ot:signed_out'
-const BASE = import.meta.env.BASE_URL
-
-export function PolicyLinks() {
-  return <span className="mini"><a href={`${BASE}terms.html`}>Terms & Risk</a> · <a href={`${BASE}privacy.html`}>Privacy Policy</a> · <a href={`${BASE}cookies.html`}>Cookie Policy</a></span>
-}
-
-function CookieNotice() {
-  const [seen, setSeen] = useState(() => flag.get('ot:cookie_notice'))
-  if (seen) return null
-  return (
-    <div className="cookie-notice" role="dialog" aria-label="Cookie notice">
-      <span>We use only strictly necessary browser storage to keep you signed in and save your settings - no ads, no tracking. See our <a href={`${BASE}cookies.html`}>Cookie Policy</a>.</span>
-      <button className="btn sm primary" onClick={() => { flag.set('ot:cookie_notice', true); setSeen(true) }}>OK</button>
-    </div>
-  )
-}
-
-function Login({ site, onDone }) {
-  const [err, setErr] = useState(null)
-  const [busy, setBusy] = useState(false)
-  const isStatic = !!site?.static
-  const oauthReady = site ? (site.oauth_ready ?? true) : false   // the Python server build always has its own app id
-  const done = useCallback((r, viaOAuth) => { session.set(r.token); flag.set(RETURNING, viaOAuth); flag.set(SIGNED_OUT, false); onDone() }, [onDone])
-  const failed = useCallback((e) => { flag.set(RETURNING, false); setErr(e.message); setBusy(false) }, [])
-  const signIn = useCallback((body, viaOAuth) => {
-    setBusy(true); setErr(null)
-    return api('/auth/deriv', { method: 'POST', body }).then((r) => done(r, viaOAuth)).catch(failed)
-  }, [done, failed])
-  const startOAuth = useCallback(async (signup = false) => {
-    setErr(null); flag.set(SIGNED_OUT, false)
-    try { setBusy(true); location.assign(await authorizeUrl({ clientId: site.oauth_app_id, redirect: redirectUri(), signup })) } catch (e) { failed(e) }
-  }, [site, failed])
-
-  useEffect(() => {
-    if (!site) return
-    const cb = isStatic ? readCallback() : null
-    if (cb) {   // back from Deriv's login page
-      history.replaceState(null, '', location.pathname)   // the one-time code must not linger in the address bar
-      setBusy(true); setErr(null)
-      finishLogin(cb)
-        .then((t) => api('/auth/deriv', { method: 'POST', body: { access_token: t.accessToken, expires_at: t.expiresAt, app_id: t.clientId } }))
-        .then((r) => done(r, true)).catch(failed)
-      return
-    }
-    const legacy = isStatic ? [] : readOAuthRedirect()
-    if (legacy.length) { history.replaceState(null, '', location.pathname); signIn({ accounts: legacy }, true) }
-    else if (oauthReady && flag.get(RETURNING) && !flag.get(SIGNED_OUT)) {
-      if (isStatic) startOAuth()
-      else { setBusy(true); location.replace(site.oauth_url) }
-    }
-  }, [site])   // eslint-disable-line react-hooks/exhaustive-deps
-
-  return (
-    <div className="login">
-      <div className="card">
-        <div className="brand" style={{ padding: 0, fontSize: 20 }}>{site?.brand || '…'}<small>{site?.tagline}</small></div>
-        {busy || !site ? <div className="alert info">{busy ? 'Signing you in with Deriv…' : 'Loading…'}</div> : <>
-          {oauthReady ? <>
-            <p className="muted" style={{ margin: 0 }}>Sign in with your Deriv account. You'll enter your password on Deriv's own website, then come straight back here — we never see your Deriv password.</p>
-            {isStatic
-              ? <button className="btn primary" style={{ padding: '10px' }} onClick={() => startOAuth()}>Log in with Deriv</button>
-              : <a className="btn primary" style={{ textAlign: 'center', textDecoration: 'none', padding: '10px' }} href={site?.oauth_url}
-                onClick={() => flag.set(SIGNED_OUT, false)}>Log in with Deriv</a>}
-            {isStatic
-              ? <button className="btn" onClick={() => startOAuth(true)}>Create a free Deriv account</button>
-              : <a className="btn" style={{ textAlign: 'center', textDecoration: 'none' }} href={site?.signup_url} target="_blank" rel="noreferrer">Create a free Deriv account</a>}
-          </> : <>
-            <p className="muted" style={{ margin: 0 }}>Sign-in is being set up and will be available shortly.</p>
-            <a className="btn" style={{ textAlign: 'center', textDecoration: 'none' }} href={site?.signup_url} target="_blank" rel="noreferrer">Create a free Deriv account</a>
-          </>}
-        </>}
-        {isStatic && !busy && <button className="btn" onClick={() => api('/auth/practice', { method: 'POST' }).then((r) => done(r, false)).catch(failed)}>Try it with practice money (live prices, no login)</button>}
-        {err && <div className="alert err">{err}</div>}
-        <div className="mini">Trading involves risk; automated strategies can lose money. Start on a demo account. {site?.brand} is an independent application and is not operated by Deriv.</div>
-        <PolicyLinks />
-      </div>
-      <CookieNotice />
-    </div>
-  )
 }
 
 function AccountSwitcher({ status, refresh }) {
@@ -186,7 +100,7 @@ export default function App() {
     <Live.Provider value={{ status, refreshStatus, ticks, subscribe, setPage, site, signOut }}>
       <div className="shell">
         <nav className="side">
-          <div className="brand">{site?.brand}<small>{site?.tagline}</small></div>
+          <div className="brand"><Logo size={30} /><span>{site?.brand}<small>{site?.tagline}</small></span></div>
           {pages.map(([id, label]) => (
             <button key={id} className={`nav ${page === id ? 'active' : ''}`} onClick={() => setPage(id)}>
               {label}{id === 'signals' && pending > 0 && <span className="count">{pending}</span>}
@@ -205,6 +119,10 @@ export default function App() {
             <span className="badge active">MODE: {status?.mode?.toUpperCase() || '—'}</span>
             {!wsUp && <span className="badge pending">live feed reconnecting</span>}
             {status?.practice && <span className="badge up">PRACTICE MONEY</span>}
+            {status?.practice && site?.oauth_ready && <button className="btn sm primary" onClick={() => {
+              if ((status.autopilot || status.digit_bot) && !window.confirm('Logging in stops the bot that is running. Continue?')) return
+              goToDeriv(site).catch((e) => alert(e.message))
+            }}>Log in with Deriv</button>}
             {status?.autopilot && <span className="badge running">AUTOPILOT ON</span>}
             {status?.digit_bot && <span className="badge running">DIGIT BOT ON</span>}
             {status?.suspension && <span className="badge down">SUSPENDED: {status.suspension.reason}</span>}
