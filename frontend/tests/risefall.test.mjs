@@ -66,6 +66,13 @@ test('quick page changes never leave two feeds of one market open', async () => 
   assert.deepEqual([...live.values()], ['R_100']); assert.equal(feed.symbol, 'R_100')
 })
 
+test('Auto says why it is not trading when every reader does badly', async () => {
+  const { bot, end } = rig(() => true, { strategy: 'auto' }); await end()
+  const rows = (chance) => ({ rows: [{ chance }, { chance: 0.49 }] })
+  bot.feed.read = () => rows(0.48); assert.match(bot.waiting(), /holding back/)
+  bot.feed.read = () => rows(0.51); assert.match(bot.waiting(), /waiting for a signal/)
+})
+
 test('its settings are its own, and real accounts and bad settings are refused', async () => {
   const { bot, end } = rig(() => true); await end()
   assert.equal(bot.config().strategy, 'trend'); assert.equal(bot.store.kv('digit_bot'), null)

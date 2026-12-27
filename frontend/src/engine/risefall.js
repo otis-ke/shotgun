@@ -98,7 +98,11 @@ export class RiseFallTrader extends DigitTrader {
   ladderPayout() { return 0.86 }   // the lowest Rise/Fall payout seen is 0.88
   quotes(stake) { return this.feed.quoteAll(this.feed.symbol, stake) }
   choose() { const d = this.feed.read(this.config().strategy); return d.n >= WARMUP ? d.pick : null }
-  waiting() { return this.feed.prices.length < WARMUP ? 'Collecting ticks' : 'Reading the market, waiting for a signal' }
+  waiting() {
+    if (this.feed.prices.length < WARMUP) return 'Collecting ticks'
+    const auto = this.config().strategy === 'auto', best = auto && this.feed.read('auto').rows.some((r) => r.chance >= 0.5)
+    return auto && !best ? 'Auto is holding back: all four were right less than half the time here. Try another market or trade length, or pick one yourself.' : 'Reading the market, waiting for a signal'
+  }
   order(x) { return { direction: x.id === 'rise' ? 'UP' : 'DOWN', contract: { family: 'rise_fall', duration: this.feed.ticks, duration_unit: 't' } } }
   outcome() { return {} }
   status() { return { ...this.feed.read(this.config().strategy), bot: this.botStatus() } }
