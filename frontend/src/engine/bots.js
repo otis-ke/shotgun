@@ -74,8 +74,8 @@ export const DEFAULT_BOTS = {
   volatility: { name: 'Volatility Bot', strategy: 'volatility', symbols: ['1HZ75V'], granularity: 300, contract: { family: 'rise_fall', duration: 10, duration_unit: 'm' } },
   smart_ai: { name: 'Smart AI Bot', strategy: 'smart_ai', symbols: ['R_100'], granularity: 300, contract: { family: 'rise_fall', duration: 15, duration_unit: 'm' }, min_agree: 2, min_ev: 0.02 },
 }
-const COMMON = { enabled: false, params: {}, min_confidence: 70, auto_execute: false, max_stake: null, payout_assumption: 0.9, cooldown_bars: 1, allow_uncalibrated_demo: true }
-const OPERATIONAL = ['enabled', 'symbols', 'min_confidence', 'auto_execute', 'max_stake', 'payout_assumption', 'cooldown_bars', 'name', 'allow_uncalibrated_demo', 'min_agree', 'min_ev']
+const COMMON = { enabled: false, params: {}, min_confidence: 70, auto_execute: false, payout_assumption: 0.9, cooldown_bars: 1, allow_uncalibrated_demo: true }
+const OPERATIONAL = ['enabled', 'symbols', 'min_confidence', 'auto_execute', 'payout_assumption', 'cooldown_bars', 'name', 'allow_uncalibrated_demo', 'min_agree', 'min_ev']
 
 const durationSecs = (c) => (c.duration ?? 5) * { s: 1, m: 60, h: 3600, d: 86400, t: 2 }[c.duration_unit || 'm']
 export const durationBars = (c, gran) => Math.max(1, Math.round(durationSecs(c) / gran))
@@ -339,7 +339,7 @@ export class BotManager {
   async executeSignal(id, cfg, atr, strat, raw) {
     const s = this.store.where('signals', (x) => x.id === id)[0]
     const res = await this.exe.execute({ bot_id: s.bot_id, symbol: s.symbol, direction: s.direction, contract: cfg.contract, confidence: s.confidence,
-      signal_id: id, atr, regime: s.regime, payout_assumption: cfg.payout_assumption ?? 0.9, max_stake: cfg.max_stake,
+      signal_id: id, atr, regime: s.regime, payout_assumption: cfg.payout_assumption ?? 0.9,
       features: { strategy: strat, raw_score: raw, p_win: s.calibrated_p } })
     this.setSignal(id, res.ok ? 'executed' : 'rejected', res.ok ? `contract ${res.contract_id}` : res.message)
     return res
@@ -365,7 +365,7 @@ export class BotManager {
     const cfg = this.configs.active(bot), rt = this.rt[bot]
     return { id: bot, name: cfg.name, strategy: cfg.strategy, running: rt.running, enabled: cfg.enabled, symbols: cfg.symbols,
       granularity: cfg.granularity, contract: cfg.contract, params: cfg.params, min_confidence: cfg.min_confidence,
-      auto_execute: cfg.auto_execute, max_stake: cfg.max_stake, payout_assumption: cfg.payout_assumption, version: cfg._version,
+      auto_execute: cfg.auto_execute, payout_assumption: cfg.payout_assumption, version: cfg._version,
       validated: !!cfg._validation?.passed_validation, last_signal: rt.last_signal, last_eval: rt.last_eval, errors: rt.errors,
       description: STRATEGIES[cfg.strategy]?.description || 'Meta-strategy: weighs the specialists by validated performance and regime, stands aside on conflict.',
       stats: botStats(this.store, bot, this.client.health.loginid) }

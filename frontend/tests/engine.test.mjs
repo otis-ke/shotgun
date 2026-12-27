@@ -209,7 +209,7 @@ test('manual trades: placed by hand on demo, then on real after switching accoun
   await bad({ direction: 'SIDEWAYS' }, /Rise or Fall/)
   await bad({ stake: 0 }, /stake/)
   await bad({ duration: 99, duration_unit: 't' }, /duration/)
-  await bad({ stake: 1e6 }, /max stake/)
+  await bad({ stake: 1e6 }, /balance/)
   const demo = await call('/trades/manual', 'POST', { symbol: 'R_50', direction: 'UP', stake: 2, duration: 5, duration_unit: 't' })
   assert.equal(demo.status, 'BOUGHT'); assert.ok(demo.contract_id)
   const t = (await call('/trades')).find((x) => String(x.contract_id) === String(demo.contract_id))
@@ -242,8 +242,8 @@ test('emergency stop blocks trading and bots', async () => {
 })
 
 test('risk settings are validated', async () => {
-  await assert.rejects(call('/risk', 'PUT', { risk_pct_per_trade: 20 }), (e) => e.status === 400)
-  assert.equal((await call('/risk', 'PUT', { max_open_trades: 2 })).max_open_trades, 2)
+  await assert.rejects(call('/risk', 'PUT', { stake: 0 }), (e) => e.status === 400)
+  assert.equal((await call('/risk', 'PUT', { stop_loss: 30 })).stop_loss, 30)
 })
 
 test('real account needs explicit authorization', async () => {

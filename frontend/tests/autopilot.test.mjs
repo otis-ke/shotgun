@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { Autopilot, BOTS, checkConfig, CONTRACTS, critical, DEFAULTS, ladder, measure, plan, rank, tickFeatures } from '../src/engine/autopilot.js'
 import { analyse, unevenness } from '../src/engine/digits.js'
 import { settle } from '../src/engine/paper.js'
-import { DEFAULT_RISK, RiskManager } from '../src/engine/risk.js'
+import { RiskManager } from '../src/engine/risk.js'
 import { Store } from '../src/engine/store.js'
 
 function rng(a) { return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 } }
@@ -41,29 +41,27 @@ test('martingale recovers losses, is bounded, and must fit the stop loss', () =>
   l.forEach((x, i) => { const lost = l.slice(0, i).reduce((a, b) => a + b, 0); assert.ok(x * 0.92 - lost >= 0.9199) })   // a win at any step nets the first profit
   assert.deepEqual(ladder({ ...c, staking: 'flat' }, 0.92), [1])
   assert.deepEqual(ladder({ ...c, multiplier: 2 }, 0.92), [1, 2, 4, 8])
-  assert.throws(() => checkConfig({ ...DEFAULTS, stake_pct: 2, stop_loss_pct: 2 }), /stop loss/)
-  assert.throws(() => checkConfig({ ...DEFAULTS, max_steps: 9 }), /max steps/)
-  assert.throws(() => checkConfig({ ...DEFAULTS, stake_pct: NaN }), /stake pct/)
+  assert.throws(() => checkConfig({ ...DEFAULTS, stake: 3, stop_loss: 2 }), /stop loss/)
+  assert.throws(() => checkConfig({ ...DEFAULTS, max_steps: 21 }), /max steps/)
+  assert.throws(() => checkConfig({ ...DEFAULTS, stake: NaN }), /enter a stake/); assert.throws(() => checkConfig({ ...DEFAULTS, stop_loss: null }), /enter a stop loss/)
+  checkConfig({ ...DEFAULTS, stake: 5000, stop_loss: 90000, take_profit: null })
 })
 
-test('a round is sized from the balance and always fits its limits', () => {
-  const M = { ...DEFAULTS, bot: 'all', staking: 'martingale' }, wide = { ...DEFAULT_RISK, max_stake: 500 }, p = plan(M, 10000, wide)
+test('a round uses the stake and stop loss exactly as entered', () => {
+  const M = { ...DEFAULTS, bot: 'all', staking: 'martingale' }, p = plan({ ...M, stake: 20, stop_loss: 200, take_profit: 200 }, 10000)
   assert.deepEqual([p.base, p.take_profit, p.stop_loss, p.steps], [20, 200, 200, 2])
-  assert.equal(plan(M, 200, wide).steps, 1); assert.equal(plan(M, 100, wide).steps, 0)            // small account: fewer raises
-  assert.match(plan(M, 10, wide).problem, /too small/)
-  assert.match(plan(M, 1000, wide, 0.1).problem, /daily loss/)
-  for (const bal of [18, 50, 137, 1000, 25000]) for (const max_steps of [1, 3, 5]) for (const stop_loss_pct of [2, 5, 10]) for (const room of [Infinity, bal * 0.01]) {
-    const q = plan({ ...M, max_steps, stop_loss_pct }, bal, DEFAULT_RISK, room)
-    if (q.problem) continue
-    assert.ok(q.ladder.reduce((a, b) => a + b, 0) <= Math.min(bal * stop_loss_pct / 100, room) + 1e-9)
-    assert.ok(q.ladder.at(-1) <= Math.min(DEFAULT_RISK.max_stake, bal * DEFAULT_RISK.max_exposure_pct / 100) + 1e-9)
+  assert.equal(plan({ ...M, stake: 1, stop_loss: 4 }, 200).steps, 1); assert.equal(plan({ ...M, stake: 1, stop_loss: 2 }, 100).steps, 0)   // small stop loss: fewer raises
+  assert.match(plan({ ...M, stake: 15, stop_loss: 100 }, 10).problem, /more than your balance/)
+  assert.equal(plan({ ...M, stake: 900, stop_loss: 1e6 }, 1000).base, 900)                                                                  // no cap below the balance
+  for (const bal of [18, 50, 1000]) for (const max_steps of [1, 3, 20]) for (const stop_loss of [2, 5, 1000]) {
+    const q = plan({ ...M, max_steps, stop_loss }, bal)
+    assert.ok(!q.problem && q.ladder.reduce((a, b) => a + b, 0) <= Math.min(stop_loss, bal) + 1e-9)
   }
 })
 
 test('high-payout bots: every bet pays 80% or more, small lots, and small raises recover a loss', () => {
   for (const id of ['high_payout', 'big_win', 'jackpot']) for (const c of BOTS[id].contracts) assert.ok(CONTRACTS[c].payout > 0.9)
-  const wide = { ...DEFAULT_RISK, max_stake: 500, max_exposure_pct: 50 }, at = (bot, bal = 1000, x = {}) => plan({ ...DEFAULTS, bot, max_steps: 8, stop_loss_pct: 5, ...x }, bal, wide)
-  assert.equal(at('high_payout', 100).base, 0.7); assert.equal(at('low_cost', 100, { staking: 'flat' }).base, 1)       // smaller lots where payouts allow it
+  const at = (bot) => plan({ ...DEFAULTS, bot, max_steps: 8, stake: 2, stop_loss: 50 }, 1000)
   assert.ok(at('jackpot').steps > at('big_win').steps && at('big_win').steps > at('high_payout').steps)              // bigger wins need smaller raises, so more fit
   for (const id of ['high_payout', 'big_win', 'jackpot']) {
     const p = at(id), l = ladder({ ...DEFAULTS, base_stake: p.base, max_steps: p.steps }, CONTRACTS[BOTS[id].contracts[0]].payout)
@@ -73,7 +71,7 @@ test('high-payout bots: every bet pays 80% or more, small lots, and small raises
 })
 
 test('each trade records its profit margin', async () => {
-  const { a, play } = rig((k) => k === 1, { max_steps: 2, multiplier: 2, stop_loss_pct: 10, max_trades: 3 })
+  const { a, play } = rig((k) => k === 1, { max_steps: 2, multiplier: 2, stop_loss: 100, trades: 3 })
   await play()
   const [c, b, first] = a.session.trail
   assert.deepEqual([first.margin, first.step, b.margin, b.step, c.step], [-1, 0, 0.92, 1, 0])
@@ -81,14 +79,12 @@ test('each trade records its profit margin', async () => {
 })
 
 /** An Autopilot whose trades are decided by `outcome(k)`; the real risk manager is used. */
-function rig(outcome, cfg, { virtual = true, limits = {} } = {}) {
+function rig(outcome, { trades = Infinity, rounds = Infinity, ...cfg }, { virtual = true } = {}) {
   const store = new Store(`ap${Math.random()}`), risk = new RiskManager(store, 'A'), stakes = []
-  risk.updateConfig({ max_consecutive_losses: 1000, max_trades_per_hour: 100000, max_daily_loss_pct: 100, max_drawdown_pct: 100, max_exposure_pct: 100, max_stake: 1000, ...limits })
-  store.setKv('autopilot_config', { ...DEFAULTS, bot: 'all', staking: 'martingale', evidence: 'best', stake_pct: 0.1, ...cfg })
+  store.setKv('autopilot_config', { ...DEFAULTS, bot: 'all', staking: 'martingale', evidence: 'best', stake: 1, stop_loss: 20, take_profit: 20, ...cfg })
   let bal = 1000
-  risk.recordBalance(bal, 'A')
   const exe = { tradingPermission: () => [true, ''], unresolvedOrders: () => [], pollOpen: async () => {}, execute: async (r) => {
-    const d = risk.check({ balance: bal, symbol: r.symbol, loginid: 'A', stake: r.stake, rounds: true })
+    const d = risk.check({ balance: bal, loginid: 'A', stake: r.stake, own: true })
     if (!d.approved) return { ok: false, status: 'RISK_REJECTED', message: d.reasons.join() }
     const won = outcome(stakes.length), profit = won ? +(r.stake * 0.92).toFixed(2) : -r.stake
     stakes.push(r.stake); bal = +(bal + profit).toFixed(2); client.account.balance = bal
@@ -98,47 +94,45 @@ function rig(outcome, cfg, { virtual = true, limits = {} } = {}) {
   const a = new Autopilot({ client, exe, store, risk, bus: { publish() {} } })
   const rule = { id: 'x', symbol: 'R_100', contract: 'even', setup: 'any', payout: 0.92, ev: 0, proven: false }
   a.running = true; a.runId = 1; a.session = { started: Date.now() / 1000, pnl: 0, trades: 0, wins: 0, staked: 0, worst: 0, round: null, rounds: [], curve: [0], trail: [] }
+  const trade = a.trade.bind(a), end = a.endRound.bind(a)   // the user presses Stop after this many trades or rounds
+  a.trade = async (...x) => { await trade(...x); if (stakes.length >= trades) a.stop() }
+  a.endRound = (x) => { end(x); if (a.session.rounds.length >= rounds) a.stop() }
   let scans = 0
   a.scan = async () => { scans++; a.board = { rules: [rule], markets: 1, tested: 1 } }; a.picks = () => [rule]; a.watch = async () => {}; a.entry = () => rule
   return { a, stakes, store, risk, scans: () => scans, play: () => a.loop(1) }   // the real loop, with the market replaced
 }
 
 test('stakes rise after losses, reset after a win and after the last step', async () => {
-  const { stakes, play } = rig((k) => k === 2 || k === 6, { max_steps: 2, multiplier: 2, stop_loss_pct: 10, max_trades: 8 })
+  const { stakes, play } = rig((k) => k === 2 || k === 6, { max_steps: 2, multiplier: 2, stop_loss: 100, trades: 8 })
   await play()
   assert.deepEqual(stakes, [1, 2, 4, 1, 2, 4, 1, 1])
 })
 
-test('no round loses more than its stop loss, and the daily loss limit ends the run', async () => {
-  for (const cfg of [{ max_steps: 2 }, { max_steps: 3, stop_loss_pct: 3.3, stake_pct: 0.17 }, { staking: 'flat', stop_loss_pct: 0.55, stake_pct: 0.2 }]) {
-    const { a, play, scans } = rig(() => false, cfg, { limits: { max_daily_loss_pct: 5 } })
-    await play()
-    const s = a.session, sl = cfg.stop_loss_pct ?? 2
-    assert.ok(s.rounds.length > 1)                                   // it started again after a stop loss
-    assert.ok(s.rounds.every((r) => r.result === 'sl' && r.pnl >= -10 * sl - 1e-9))
+test('no round loses more than its stop loss, and without auto restart that ends the run', async () => {
+  for (const cfg of [{ max_steps: 2 }, { max_steps: 3, stop_loss: 33, stake: 1.7 }, { staking: 'flat', stop_loss: 5.5, stake: 2 }]) {
+    const { a, play, scans } = rig(() => false, { ...cfg, rounds: 4 }); await play()
+    const s = a.session
+    assert.equal(s.rounds.length, 4)                                 // it started again after a stop loss
+    assert.ok(s.rounds.every((r) => r.result === 'sl' && r.pnl >= -(cfg.stop_loss ?? 20) - 1e-9))
     assert.ok(scans() >= s.rounds.length)                            // with a fresh scan every time
-    assert.ok(s.pnl >= -50 - 1e-9, `${s.pnl}`)
-    assert.match(s.reason, /daily loss/)
+    const once = rig(() => false, { ...cfg, auto_restart: false }); await once.play()
+    assert.equal(once.a.session.rounds.length, 1); assert.match(once.a.session.reason, /stop loss/)
   }
 })
 
-test('take profit starts a new round sized to the bigger balance', async () => {
-  const { a, play, scans, stakes } = rig(() => true, { stake_pct: 0.5, max_trades: 60 }); await play()
+test('take profit starts a new round, and no take profit means none', async () => {
+  const { a, play, scans } = rig(() => true, { stake: 5, trades: 60 }); await play()
   assert.ok(a.session.rounds.length >= 3 && a.session.rounds.every((r) => r.result === 'tp'))
   assert.equal(scans(), a.session.rounds.length + (a.session.round ? 1 : 0))
-  assert.ok(stakes.at(-1) > stakes[0])
-  assert.match(a.session.reason, /60 trades/)
   const once = rig(() => true, { auto_restart: false }); await once.play()
   assert.equal(once.a.session.rounds.length, 1); assert.match(once.a.session.reason, /take profit/)
+  const none = rig(() => true, { take_profit: null, stake: 5, trades: 60 }); await none.play()
+  assert.equal(none.a.session.rounds.length, 0); assert.ok(none.a.session.round.pnl > 200)
 })
 
-test('a losing streak never pauses Autopilot, and its losses never pause the bots', async () => {
-  const { stakes, risk, play } = rig((k) => k % 8 === 7, { staking: 'flat', stop_loss_pct: 5, max_trades: 40 }, { limits: { max_consecutive_losses: 3 } })
-  risk.suspend('3 consecutive losses - cooldown', 60, 'streak')
-  await play()
-  assert.equal(stakes.length, 40)
-  assert.equal(risk.state(1000, 'A').consecutive_losses, 0)
-  assert.equal(risk.check({ balance: 1000, symbol: 'R_10', loginid: 'A' }).approved, false)   // the bots keep their own cooldown
+test('its losses never use up the Bot Center stop loss', async () => {
+  const { stakes, risk, play } = rig((k) => k % 8 === 7, { staking: 'flat', stop_loss: 50, trades: 40 }); await play()
+  assert.equal(stakes.length, 40); assert.equal(risk.check({ balance: 1000, loginid: 'A' }).approved, true)
 })
 
 test('a real account never trades an unproven rule', () => {

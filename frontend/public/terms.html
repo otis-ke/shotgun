@@ -21,9 +21,11 @@
   </ul>
 
   <h2>Autopilot and martingale</h2>
-  <p>Autopilot scans markets and places trades by itself within the limits you set. Its martingale option raises the stake after a loss.
+  <p>Autopilot scans markets and places trades by itself at the stake and stop loss you set. Its martingale option raises the stake after a loss.
     That wins small amounts often and loses large amounts occasionally. It does not turn a losing strategy into a winning one, and it can
-    lose your whole session limit quickly.</p>
+    lose your whole stop loss quickly.</p>
+  <p>The site sets no maximum stake, number of trades or daily loss. If a bot is set to start a new round after its stop loss, losses can
+    add up round after round until you stop it. Trades you place by hand have no stop loss from this site.</p>
 
   <h2>What this site is</h2>
   <p>Otis Trade is independent software that runs in your browser and sends the orders you, or the bots you start, request to your
@@ -33,14 +35,14 @@
   <h2>Your responsibility</h2>
   <ul>
     <li>You must be at least 18 and allowed to trade with Deriv where you live.</li>
-    <li>You choose the bots, limits and stakes, and you are responsible for every trade placed on your account.</li>
+    <li>You choose the bots, stakes and stop losses, and you are responsible for every trade placed on your account.</li>
     <li>Real-money bots stay off until you authorize them for a specific account. You can revoke that at any time in Settings.</li>
   </ul>
 
   <h2>How bots run</h2>
   <p>Bots run only while the site is open in one browser tab and you are signed in. If the tab closes, your device sleeps, the
     connection drops or your Deriv login expires, bots stop looking for trades. Contracts already bought stay open on Deriv.
-    Risk limits reduce losses but cannot guarantee a maximum loss.</p>
+    A stop loss reduces losses but cannot guarantee a maximum loss.</p>
 
   <h2>Availability</h2>
   <p>The site is provided as is, without a promise that it will be error-free or always available. Always check important trades and

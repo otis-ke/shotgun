@@ -23,7 +23,6 @@ export default function Dashboard() {
   if (!d) return <div className="muted">Loading…</div>
   const cur$ = d.currency || ''
   const r = d.risk || {}
-  const lim = r.limits || {}
   const s = d.stats || {}
 
   return (
@@ -50,15 +49,9 @@ export default function Dashboard() {
           <select value={cur} onChange={(e) => setSel(e.target.value)}>{syms.map((x) => <option key={x} value={x}>{x.replace(':', ' · ')}s</option>)}</select>}>
           <LiveChart symbol={symbol} gran={+gran} tick={ticks[symbol]} />
         </Card>
-        <Card title="Risk exposure">
-          <RiskBar label="Daily loss" v={-Math.min(0, r.daily_pnl_pct || 0)} max={lim.max_daily_loss_pct} />
-          <RiskBar label="Drawdown" v={r.drawdown_pct} max={lim.max_drawdown_pct} />
-          <RiskBar label="Consecutive losses" v={r.consecutive_losses} max={lim.max_consecutive_losses} unit="" />
-          <RiskBar label="Open trades" v={r.open_trades} max={lim.max_open_trades} unit="" />
-          <RiskBar label="Exposure" v={r.exposure_pct} max={lim.max_exposure_pct} />
-          <RiskBar label="Trades / hour" v={r.trades_last_hour} max={lim.max_trades_per_hour} unit="" />
-          {r.suspension && <div className="alert err" style={{ marginTop: 10 }}>Suspended: {r.suspension.reason}
-            {r.suspension.until && <> until {fmt.time(r.suspension.until)}</>}</div>}
+        <Card title="Bot Center stop loss">
+          <StopBar lost={-Math.min(0, r.bots_pnl || 0)} max={r.limits?.stop_loss} cur={cur$} />
+          <div className="mini">Counts today's losses of the Bot Center bots. Autopilot, the Digit Analyser bot and the Rise/Fall bot each have their own stop loss. Trades you place by hand have none.</div>
         </Card>
       </div>
 
@@ -107,14 +100,13 @@ export default function Dashboard() {
   )
 }
 
-function RiskBar({ label, v, max, unit = '%' }) {
-  const pct = max ? Math.min(100, ((v || 0) / max) * 100) : 0
-  const color = pct >= 100 ? 'var(--down)' : pct >= 66 ? 'var(--warn)' : 'var(--up)'
+function StopBar({ lost, max, cur }) {
+  const pct = max ? Math.min(100, (lost / max) * 100) : 0
   return (
     <div style={{ marginBottom: 10 }}>
-      <div className="row between mini"><span>{label}</span><span className="mono">{fmt.num(v || 0, unit ? 2 : 0)}{unit} / {max ?? '—'}{unit}</span></div>
+      <div className="row between mini"><span>Lost today</span><span className="mono">{fmt.money(lost, cur)} of {fmt.money(max, cur)}</span></div>
       <div style={{ height: 6, background: 'var(--panel-2)', borderRadius: 3, overflow: 'hidden' }}>
-        <div style={{ width: `${pct}%`, height: '100%', background: color }} /></div>
+        <div style={{ width: `${pct}%`, height: '100%', background: pct >= 100 ? 'var(--down)' : pct >= 66 ? 'var(--warn)' : 'var(--up)' }} /></div>
     </div>
   )
 }
@@ -173,7 +165,7 @@ function ManualTrade({ status, onDone }) {
         <button className="btn up" disabled={busy || !h.authorized} onClick={() => place('UP')}>▲ Rise</button>
         <button className="btn down" disabled={busy || !h.authorized} onClick={() => place('DOWN')}>▼ Fall</button>
       </div>
-      <div className="mini" style={{ marginTop: 6 }}>Switch between your demo and real account in the top bar. Your risk limits in Settings still apply.</div>
+      <div className="mini" style={{ marginTop: 6 }}>Switch between your demo and real account in the top bar.</div>
       {msg && <div className={`alert ${msg.ok ? 'info' : 'err'}`} style={{ marginTop: 8 }}>{msg.text}</div>}
     </Card>
   )

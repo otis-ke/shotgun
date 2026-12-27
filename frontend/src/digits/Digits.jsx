@@ -5,15 +5,15 @@ import { Action, Card, Curve, Kpi, Margins, pnlCls, SourceNote, Trail, useApi } 
 
 const pct = (x, d = 1) => (x == null ? '—' : `${(x * 100).toFixed(d)}%`)
 
-const NUMBERS = [['stake_pct', 'Stake (% of account)', 0.05], ['take_profit_pct', 'Take profit (%)', 0.1], ['stop_loss_pct', 'Stop loss (%)', 0.1], ['max_steps', 'Max raises in a row', 1], ['max_trades', 'Max trades', 1]]
+const NUMBERS = [['stake', 'Stake', 0.5], ['stop_loss', 'Stop loss', 1], ['take_profit', 'Take profit (optional)', 1], ['max_steps', 'Max raises in a row', 1]]
 const TESTED = { high: -2.4, big: -3.4, jackpot: -5.8, smart: -1.3, safe: -1.3, parity: -2.1, half: -2.5 }   // per 100 bet, 26-27 Dec 2026, docs/AUTOPILOT.md
 
 /** Run/Stop, strategy, the bet it would place now, and results. */
 function Trader({ d, reload, cur }) {
   const b = d.bot, s = b.session, x = d.pick, p = b.plan, on = b.running
-  const [f, setF] = useState(b.config), flat = b.strategies[f.strategy].flat, evenCut = d.rows.find((y) => y.id === 'even').cost
+  const [f, setF] = useState({ ...b.config, take_profit: b.config.take_profit ?? '' }), flat = b.strategies[f.strategy].flat, evenCut = d.rows.find((y) => y.id === 'even').cost
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
-  const save = () => api('/digits/bot', { method: 'PUT', body: { ...f, ...Object.fromEntries(NUMBERS.map(([k]) => [k, +f[k]])) } })
+  const save = () => api('/digits/bot', { method: 'PUT', body: { ...f, ...Object.fromEntries(NUMBERS.map(([k]) => [k, k === 'take_profit' && f[k] === '' ? null : +f[k]])) } })
   const choose = async (k) => { const next = { ...f, strategy: k }; setF(next); await api('/digits/bot', { method: 'PUT', body: { strategy: k } }).catch(() => {}); reload() }
   const run = async () => { await save(); await api('/digits/start', { method: 'POST' }) }
   const r = s?.round, tp = s?.rounds.filter((y) => y.result === 'tp').length, sl = s?.rounds.filter((y) => y.result === 'sl').length
@@ -32,17 +32,17 @@ function Trader({ d, reload, cur }) {
           <div className="betnow"><div><span>{s?.placing ? 'Trade open' : 'Best bet now'}</span><b>{s?.placing?.label || x?.label || 'Reading payouts…'}</b></div>
             {x && <div className="betnums"><span>Cautious estimate <b>{pct(x.chance)}</b></span><span>Needs <b>{pct(x.need)}</b></span><span>Win pays <b className="up">+{pct(x.payout, 0)}</b> of the stake</span></div>}</div>
           {x && <div className="wins">{d.counts.map((_, i) => <i key={i} className={x.wins_on.includes(i) ? 'w' : ''}>{i}</i>)}<span>green digits win</span></div>}
-          <div className="form" style={{ marginTop: 12 }}><label className="f">After a loss<select disabled={on || flat} value={flat ? 'flat' : f.staking} onChange={set('staking')}><option value="martingale">Martingale (raise stake)</option><option value="flat">Keep stake the same</option></select></label>
-            {NUMBERS.map(([k, l, step]) => <label key={k} className="f">{l}<input type="number" step={step} disabled={on || (k === 'max_steps' && (flat || f.staking === 'flat'))} value={f[k]} onChange={set(k)} /></label>)}</div>
+          <div className="form" style={{ marginTop: 12 }}>{NUMBERS.map(([k, l, step]) => <label key={k} className="f">{l}<input type="number" step={step} placeholder="none" disabled={on || (k === 'max_steps' && (flat || f.staking === 'flat'))} value={f[k]} onChange={set(k)} /></label>)}
+            <label className="f">After a loss<select disabled={on || flat} value={flat ? 'flat' : f.staking} onChange={set('staking')}><option value="martingale">Martingale (raise stake)</option><option value="flat">Keep stake the same</option></select></label></div>
           {flat && <div className="mini">Martingale is off here: these wins are too small to recover a loss.</div>}
           {evenCut > 0.03 && <div className="alert warn" style={{ marginTop: 10 }}>This market pays less per win. Volatility 25 (1s), 10, 25, 50 and 75 pay more for the same bets.</div>}
-          <label className="row check"><input type="checkbox" disabled={on} checked={f.auto_restart} onChange={(e) => setF({ ...f, auto_restart: e.target.checked })} /><span>After take profit or stop loss, start the next round</span></label>
-          {p && <div className="mini">{p.problem ? <b className="down">Cannot trade: {p.problem}.</b> : `Saved settings: stakes ${p.ladder.map((y) => y.toFixed(2)).join(' → ')}, take profit ${fmt.money(p.take_profit, cur)}, stop loss ${fmt.money(p.stop_loss, cur)}.`}</div>}
+          <label className="row check"><input type="checkbox" disabled={on} checked={f.auto_restart} onChange={(e) => setF({ ...f, auto_restart: e.target.checked })} /><span>After take profit or stop loss, start the next round. The stop loss then counts per round.</span></label>
+          {p && <div className="mini">{p.problem ? <b className="down">Cannot trade: {p.problem}.</b> : `Saved settings: stakes ${p.ladder.map((y) => y.toFixed(2)).join(' → ')}, take profit ${p.take_profit == null ? 'none' : fmt.money(p.take_profit, cur)}, stop loss ${fmt.money(p.stop_loss, cur)}.`}</div>}
         </div>
         <div>
           <div className="kpis three"><Kpi label="Trades" value={s?.trades ?? 0} /><Kpi label="Win rate" value={s?.trades ? pct(s.wins / s.trades) : '—'} />
             <Kpi label="Rounds won / lost" value={s ? `${tp} / ${sl}` : '—'} /></div>
-          {r && <div className="mini" style={{ marginTop: 8 }}>Round {r.n}: <b className={pnlCls(r.pnl)}>{fmt.money(r.pnl, cur)}</b>, stops at +{r.plan.take_profit} or −{r.plan.stop_loss}</div>}
+          {r && <div className="mini" style={{ marginTop: 8 }}>Round {r.n}: <b className={pnlCls(r.pnl)}>{fmt.money(r.pnl, cur)}</b>, stops at {r.plan.take_profit != null && `+${r.plan.take_profit} or `}−{r.plan.stop_loss}</div>}
           <Margins s={s} cur={cur} />
           <Curve points={s?.curve} cur={cur} />
           <Trail rows={(s?.trail || []).map((t) => ({ ...t, key: t.id, text: <>{t.label}{t.digit != null && <> → digit <b>{t.digit}</b></>}</> }))} />
@@ -99,7 +99,7 @@ export default function Digits() {
           <Card title="Next tick prediction">
             <div className={`predict ${p.side}`}><b>{p.side === 'even' ? 'EVEN' : 'ODD'}</b><span>{pct(p.chance)} chance</span></div>
             <div className="meter"><i style={{ width: `${Math.min(100, Math.max(0, (p.chance - 0.45) * 1000))}%` }} />{p.need && <em style={{ left: `${Math.min(100, (p.need - 0.45) * 1000)}%` }} />}</div>
-            <div className="mini">Needs {pct(p.need)} to profit at Deriv&apos;s payout. {p.need && (p.worth_it ? 'The estimate is above that, but it is a small sample. Autopilot tests it properly before calling it proven.' : 'Below that, so this is not a good trade.')}</div>
+            <div className="mini">Needs {pct(p.need)} to profit at Deriv&apos;s payout. {p.need && (p.worth_it ? 'The estimate is above that, but it is a small sample.' : 'Below that, so this is not a good trade.')}</div>
             <div className="kpis" style={{ marginTop: 14 }}>
               <Kpi label={`Correct, last ${d.score.made}`} value={`${d.score.right} (${pct(d.score.right / d.score.made)})`} />
               <Kpi label="Needed" value={pct(p.need)} /></div>

@@ -10,6 +10,7 @@ import { computeAll } from './indicators.js'
 import { Autopilot } from './autopilot.js'
 import { barrierChoices, GROUPS, manualProposal, offered, pointChoices, TYPE_INFO } from './catalogue.js'
 import { DigitFeed, DigitTrader } from './digits.js'
+import { RiseFallFeed, RiseFallTrader } from './risefall.js'
 import { JOBS } from './jobs.js'
 import { PAPER_ACCOUNT, PaperClient } from './paper.js'
 import { forAccount, RiskManager } from './risk.js'
@@ -85,8 +86,10 @@ class Runtime {
     this.bots = new BotManager({ client: this.client, feed: this.feed, exe: this.exe, store: this.store, configs: this.configs, memory: this.memory, bus })
     this.autopilot = new Autopilot({ client: this.client, exe: this.exe, store: this.store, risk: this.risk, bus })
     this.digits = new DigitFeed({ client: this.client, exe: this.exe, bus })
-    this.digitBot = new DigitTrader({ feed: this.digits, client: this.client, exe: this.exe, store: this.store, risk: this.risk, bus, busy: () => this.autopilot.running })
-    this.autopilot.busy = () => this.digitBot.running
+    this.digitBot = new DigitTrader({ feed: this.digits, client: this.client, exe: this.exe, store: this.store, risk: this.risk, bus, busy: () => this.autopilot.running || this.riseFall.running })
+    this.riseFall = new RiseFallTrader({ feed: new RiseFallFeed({ client: this.client, exe: this.exe, bus }), client: this.client, exe: this.exe, store: this.store, risk: this.risk, bus, busy: () => this.autopilot.running || this.digitBot.running })
+    this.riseFall.feed.ticks = this.riseFall.config().duration
+    this.autopilot.busy = () => this.digitBot.running || this.riseFall.running
     this.watched = new Map()
     this.history = new Map()
   }
@@ -107,6 +110,7 @@ class Runtime {
     clearInterval(this.timer)
     this.autopilot.stop('stopped because the session ended')
     this.digitBot.stop('stopped because the session ended')
+    this.riseFall.stop('stopped because the session ended')
     for (const [b, rt] of Object.entries(this.bots.rt)) if (rt.running) this.bots.stopBot(b, false).catch(() => {})
     this.client.stop()
   }
@@ -126,7 +130,6 @@ class Runtime {
     const b = msg.balance
     if (b?.balance == null) return
     this.client.account.balance = +b.balance
-    this.risk.recordBalance(+b.balance, this.client.health.loginid)
     bus.publish('balance', { balance: b.balance, currency: b.currency })
   }
 
@@ -255,9 +258,6 @@ on('POST', '/auth/deriv', async ({ body }) => {
 on('POST', '/auth/practice', () => {
   const s = { uid: 'practice', email: '', fullname: 'Practice', created_at: now(), paper: true, active_loginid: PAPER_ACCOUNT.loginid, accounts: [PAPER_ACCOUNT] }
   signOutLocal()
-  const st = new Store(s.uid)   // pretend money: pause less, so there is something to watch and measure
-  const rc = st.kv('risk_config')
-  if (!rc || rc.max_trades_per_hour === 300) st.setKv('risk_config', { ...rc, max_trades_per_hour: 5000, max_stake: 500, max_daily_loss_pct: 10, cooldown_minutes: 2 })   // 300: the first version's practice limit
   setItem(SESSION, s)
   return { token: 'browser-session', user: publicUser(s) }
 })
@@ -281,6 +281,7 @@ on('POST', '/account/switch', async ({ body }) => {
   if (runtime && Object.values(runtime.bots.rt).some((x) => x.running)) fail(400, 'stop all bots before switching account')
   if (runtime?.autopilot.running) fail(400, 'stop Autopilot before switching account')
   if (runtime?.digitBot.running) fail(400, 'stop the Digit Analyser bot before switching account')
+  if (runtime?.riseFall.running) fail(400, 'stop the Rise/Fall bot before switching account')
   setItem(SESSION, { ...s, active_loginid: body.loginid })
   new Store(s.uid).audit('security', `active account switched to ${body.loginid}`)
   const r = await rt()
@@ -290,9 +291,9 @@ on('POST', '/account/switch', async ({ body }) => {
 on('GET', '/status', async () => {
   const r = await rt(), c = r.client
   return { user: publicUser(r.sess), health: c.health, mode: r.bots.mode(), emergency_stop: r.store.kv('global_stop'),
-    suspension: r.risk.suspension(), real_authorization: r.store.kv('real_trading_authorization'),
+    real_authorization: r.store.kv('real_trading_authorization'),
     trading_permission: r.exe.tradingPermission(), balance: c.account.balance ?? null, currency: c.health.currency,
-    practice: !!r.sess.paper, autopilot: r.autopilot.running, digit_bot: r.digitBot.running, session_expires_at: r.sess.expires_at ?? null, unresolved_orders: r.exe.unresolvedOrders().length, market_feed: c.health.connected }
+    practice: !!r.sess.paper, autopilot: r.autopilot.running, digit_bot: r.digitBot.running, rise_fall_bot: r.riseFall.running, session_expires_at: r.sess.expires_at ?? null, unresolved_orders: r.exe.unresolvedOrders().length, market_feed: c.health.connected }
 })
 
 on('POST', '/deriv/authorize-real', async ({ body }) => {
@@ -437,7 +438,13 @@ on('GET', '/digits', async () => (await rt()).digitBot.status())
 on('PUT', '/digits/bot', async ({ body }) => (await rt()).digitBot.configure(body))
 on('POST', '/digits/start', async () => { const r = await rt(); r.digitBot.start(); return r.digitBot.status() })
 on('POST', '/digits/stop', async () => { const r = await rt(); r.digitBot.stop(); return r.digitBot.status() })
-on('PUT', '/digits', async ({ body }) => { const r = await rt(); if (r.digitBot.running && (body.symbol || null) !== r.digits.symbol) { if (body.symbol) fail(400, 'stop the bot before changing market'); return r.digitBot.status() } try { await r.digits.watch(body.symbol || null) } catch (e) { fail(400, e.message) } return r.digitBot.status() })
+on('PUT', '/digits', async ({ body }) => { const r = await rt(); if (r.digitBot.running && (body.symbol || null) !== r.digits.symbol) { if (body.symbol) fail(400, 'stop the bot before changing market'); return r.digitBot.status() } if (r.riseFall.running && body.symbol && body.symbol === r.riseFall.feed.symbol) fail(400, 'the Rise/Fall bot is trading this market: choose another one, or stop that bot'); try { await r.digits.watch(body.symbol || null) } catch (e) { fail(400, e.message) } return r.digitBot.status() })
+on('GET', '/risefall', async () => (await rt()).riseFall.status())
+on('PUT', '/risefall/bot', async ({ body }) => (await rt()).riseFall.configure(body))
+on('POST', '/risefall/start', async () => { const r = await rt(); r.riseFall.start(); return r.riseFall.status() })
+on('POST', '/risefall/stop', async () => { const r = await rt(); r.riseFall.stop(); return r.riseFall.status() })
+// A running bot keeps its market while the user looks at another one.
+on('PUT', '/risefall', async ({ body }) => { const r = await rt(); if (!r.riseFall.running) { if (body.symbol && (r.autopilot.running || r.digitBot.running)) fail(400, `${r.autopilot.running ? 'Autopilot' : 'The Digit Analyser bot'} is running. Stop it to use the Rise/Fall bot.`); try { await r.riseFall.feed.watch(body.symbol || null) } catch (e) { fail(400, e.code === 'AlreadySubscribed' ? 'another part of the app is reading this market. Trying again in a moment.' : e.message) } } return r.riseFall.status() })
 on('GET', '/autopilot', async () => (await rt()).autopilot.status())
 on('PUT', '/autopilot', async ({ body }) => (await rt()).autopilot.configure(body))
 on('POST', '/autopilot/start', async () => { const r = await rt(); r.autopilot.start(); return r.autopilot.status() })
@@ -455,7 +462,7 @@ on('GET', '/trades', async ({ query }) => {
   return r.store.where('trades', (t) => (!st || t.status === st) && (!b || t.bot_id === b)).sort((a, b2) => b2.buy_time - a.buy_time).slice(0, n)
 })
 // A trade placed by hand on whichever account (demo or real) is active. Same safety path as the bots:
-// risk limits, order recorded before the buy, never re-sent, tracked to settlement.
+// order recorded before the buy, never re-sent, tracked to settlement.
 const UNITS = { t: [1, 10], s: [15, 3600], m: [1, 1440], h: [1, 24], d: [1, 365] }
 on('POST', '/trades/manual', async ({ body }) => {
   const symbol = String(body.symbol || '').trim()
@@ -508,15 +515,10 @@ on('GET', '/orders', async ({ query }) => { const r = await rt(); return r.store
 on('GET', '/risk', async () => { const r = await rt(); return r.risk.state(r.client.account.balance ?? null, r.client.health.loginid) })
 on('PUT', '/risk', async ({ body }) => { const r = await rt(); try { return r.risk.updateConfig(body) } catch (e) { fail(400, e.message) } })
 on('POST', '/risk/resume', async () => { const r = await rt(); r.risk.resume(); return { ok: true } })
-on('POST', '/risk/reset-peak', async () => {
-  const r = await rt(), bal = r.client.account.balance
-  if (bal == null) fail(400, 'balance unknown')
-  r.risk.resetPeak(bal, r.client.health.loginid); return { peak: bal }
-})
 
 on('GET', '/mode', async () => ({ mode: (await rt()).bots.mode() }))
 on('PUT', '/mode', async ({ body }) => ({ mode: (await rt()).bots.setMode(body.mode) }))
-on('POST', '/emergency-stop', async () => { const r = await rt(); r.autopilot.stop('stopped by the emergency stop'); r.digitBot.stop('stopped by the emergency stop'); return r.bots.emergencyStop('dashboard') })
+on('POST', '/emergency-stop', async () => { const r = await rt(); r.autopilot.stop('stopped by the emergency stop'); r.digitBot.stop('stopped by the emergency stop'); r.riseFall.stop('stopped by the emergency stop'); return r.bots.emergencyStop('dashboard') })
 on('DELETE', '/emergency-stop', async () => { (await rt()).bots.clearEmergencyStop(); return { ok: true } })
 
 on('POST', '/backtest', async ({ body }) => {
@@ -569,10 +571,10 @@ on('POST', '/data/import', async ({ body }) => {
   if (body.user !== r.sess.uid) fail(400, 'this backup belongs to a different Deriv login')
   if (TABLES.some((t) => body.data[t] != null && !(Array.isArray(body.data[t]) && body.data[t].every((x) => x && typeof x === 'object')))) fail(400, 'this backup file is damaged')
   if (!body.data.bot_configs?.length) fail(400, 'this backup file is damaged')
-  if (r.autopilot.running || r.digitBot.running || Object.values(r.bots.rt).some((x) => x.running)) fail(400, 'stop all bots before restoring a backup')
+  if (r.autopilot.running || r.digitBot.running || r.riseFall.running || Object.values(r.bots.rt).some((x) => x.running)) fail(400, 'stop all bots before restoring a backup')
   if (r.exe.openTrades().length || r.exe.unresolvedOrders().length) fail(400, 'wait for open trades to finish before restoring a backup')
   const now_ = r.store.dump(), data = Object.fromEntries(Object.entries(body.data).filter(([k]) => !NEVER_RESTORED.includes(k)))
-  for (const k of Object.keys(now_)) if (NEVER_RESTORED.includes(k) || k.startsWith('kv:suspension:')) data[k] = now_[k]
+  for (const k of Object.keys(now_)) if (NEVER_RESTORED.includes(k)) data[k] = now_[k]
   data.bot_configs = data.bot_configs.map((c) => ({ ...c, params: { ...c.params, enabled: false } }))   // nothing starts by itself
   r.store.restore(data)
   r.configs.seedDefaults(); r.memory.refresh()

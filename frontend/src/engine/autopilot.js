@@ -7,6 +7,7 @@
 
 import { DerivError } from './deriv.js'
 import { buildProposal } from './execution.js'
+import { MIN_STAKE } from './risk.js'
 
 const now = () => Date.now() / 1000
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -163,58 +164,50 @@ export function ladder({ staking, base_stake: base, multiplier, max_steps: steps
   return out
 }
 
-export const DEFAULTS = {
-  bot: 'high_payout', evidence: 'best', staking: 'martingale', multiplier: null, max_steps: 2,
-  stake_pct: 0.2, take_profit_pct: 2, stop_loss_pct: 2, auto_restart: true,   // percent of the balance when a round starts
-  max_trades: 1000, max_minutes: 480, rescan_minutes: 10,                    // trades and minutes cover the whole run
+/** Money settings every bot shares, in the account's currency. The stop loss covers one round; it is the only limit. */
+export const MONEY = { stake: 1, stop_loss: 20, take_profit: 10, staking: 'martingale', max_steps: 2, auto_restart: true }
+export const DEFAULTS = { ...MONEY, bot: 'high_payout', evidence: 'best', multiplier: null, rescan_minutes: 10 }
+const LIMITS = { multiplier: [1.1, 5], rescan_minutes: [2, 120] }
+const bad = (m) => { throw Object.assign(new Error(m), { status: 400 }) }
+export function checkMoney(c) {
+  const num = (v) => typeof v === 'number' && Number.isFinite(v)
+  if (!num(c.stake) || c.stake < MIN_STAKE) bad(`enter a stake of ${MIN_STAKE} or more`)
+  if (!num(c.stop_loss) || c.stop_loss <= 0) bad('enter a stop loss')
+  if (c.stake > c.stop_loss) bad('the stop loss must be at least one stake')
+  if (c.take_profit != null && !(num(c.take_profit) && c.take_profit > 0)) bad('take profit must be above 0, or empty for none')
+  if (!['flat', 'martingale'].includes(c.staking)) bad('staking must be flat or martingale')
+  if (!Number.isInteger(c.max_steps) || c.max_steps < 1 || c.max_steps > 20) bad('max steps must be a whole number from 1 to 20')
+  if (typeof c.auto_restart !== 'boolean') bad('auto restart must be on or off')
+  return c
 }
-// Deriv accepts 0.35, but rounds payouts to whole cents, so tiny stakes pay less: Even pays 89% at 0.35 and 94% at 0.70. Bets that pay little per win need 1.
-const MIN_STAKE = 1, MIN_STAKE_HIGH = 0.7
-const LIMITS = { stake_pct: [0.01, 2], multiplier: [1.1, 5], max_steps: [1, 8], take_profit_pct: [0.1, 50], stop_loss_pct: [0.1, 10], max_trades: [1, 5000], max_minutes: [1, 1440], rescan_minutes: [2, 120] }
 export function checkConfig(c) {
-  const bad = (m) => { throw Object.assign(new Error(m), { status: 400 }) }
   for (const k of Object.keys(c)) if (!(k in DEFAULTS)) bad(`unknown autopilot setting ${k}`)
   if (!Object.hasOwn(BOTS, c.bot)) bad('choose a bot')
   if (!['proven', 'best'].includes(c.evidence)) bad('evidence must be proven or best')
-  if (!['flat', 'martingale'].includes(c.staking)) bad('staking must be flat or martingale')
+  checkMoney(c)
   for (const [k, [lo, hi]] of Object.entries(LIMITS)) {
     if (k === 'multiplier' && c[k] == null) continue
     if (typeof c[k] !== 'number' || !(c[k] >= lo && c[k] <= hi)) bad(`${k.replaceAll('_', ' ')} must be between ${lo} and ${hi}`)
   }
-  for (const k of ['max_steps', 'max_trades']) if (!Number.isInteger(c[k])) bad(`${k.replaceAll('_', ' ')} must be a whole number`)
   if (BOTS[c.bot].flat && c.staking !== 'flat') bad(`${BOTS[c.bot].name} uses flat stakes: its wins are too small to recover a loss by raising the stake`)
-  if (typeof c.auto_restart !== 'boolean') bad('auto restart must be on or off')
-  if (c.stake_pct >= c.stop_loss_pct) bad('the first stake must be smaller than the stop loss')
   return c
 }
 
 const lowest = (c) => Math.min(...(c.contracts || BOTS[c.bot].contracts).map((id) => CONTRACTS[id].payout))
-/** Every bet pays at least about 80%. */
-const paysWell = (c) => lowest(c) >= MIN_RECOVERY_PAYOUT
 /** The smallest payout a martingale trade may have: rounds are sized for it. Bigger wins recover a loss with smaller raises. */
-const recoveryPayout = (c) => (lowest(c) >= 1 ? lowest(c) * 0.95 : MIN_RECOVERY_PAYOUT)
-const cents = (x) => Math.floor(x * 100 + 1e-6) / 100
-/** One round's money amounts, sized from the balance. Raises are dropped until a full losing run fits every limit. */
-export function plan(c, balance, limits, dayRoom = Infinity) {
-  const floor = Math.max(paysWell(c) ? MIN_STAKE_HIGH : MIN_STAKE, limits.min_stake), biggest = Math.min(limits.max_stake, (balance * limits.max_exposure_pct) / 100)
-  const base = Math.max(floor, cents(Math.min((balance * c.stake_pct) / 100, biggest)))
-  const out = { balance, base, take_profit: cents((balance * c.take_profit_pct) / 100), stop_loss: cents(Math.min((balance * c.stop_loss_pct) / 100, dayRoom)), steps: 0, ladder: [], problem: null }
-  if (dayRoom < floor) return { ...out, problem: 'your daily loss limit is reached (Settings)' }
+const recoveryPayout = (c) => c.payout ?? (lowest(c) >= 1 ? lowest(c) * 0.95 : MIN_RECOVERY_PAYOUT)
+/** One round at the stake and stop loss the user chose. Raises are dropped until a full losing run fits the stop loss and the balance. */
+export function plan(c, balance) {
+  const out = { balance, base: c.stake, take_profit: c.take_profit, stop_loss: c.stop_loss, steps: 0, ladder: [], problem: null }
   for (let n = c.staking === 'martingale' ? c.max_steps : 0; n >= 0; n--) {
-    const l = ladder({ ...c, base_stake: base, max_steps: n }, recoveryPayout(c))
-    if (l.at(-1) <= biggest && l.reduce((a, b) => a + b, 0) <= out.stop_loss) return { ...out, steps: n, ladder: l }
+    const l = ladder({ ...c, base_stake: c.stake, max_steps: n }, recoveryPayout(c))
+    if (l.reduce((a, b) => a + b, 0) <= Math.min(c.stop_loss, balance)) return { ...out, steps: n, ladder: l }
   }
-  if (out.stop_loss < cents((balance * c.stop_loss_pct) / 100)) return { ...out, problem: 'your daily loss limit is reached (Settings)' }
-  return { ...out, problem: `the balance of ${balance.toFixed(2)} is too small: the smallest stake is ${floor.toFixed(2)} and the stop loss is only ${out.stop_loss.toFixed(2)}` }
+  return { ...out, problem: `the stake of ${c.stake.toFixed(2)} is more than your balance of ${balance.toFixed(2)}` }
 }
 
-/** plan() for the connected account, inside what is left of today's loss limit. */
-export function accountPlan(c, client, risk) {
-  const balance = client.account?.balance
-  if (balance == null) return null
-  const limits = risk.config(), st = risk.state(balance, client.health.loginid)
-  return plan(c, balance, limits, cents((st.day_start_balance * limits.max_daily_loss_pct) / 100 + st.daily_pnl))
-}
+/** plan() for the connected account. null until the balance is known. */
+export const accountPlan = (c, client) => (client.account?.balance == null ? null : plan(c, client.account.balance))
 
 export const pctOf = (profit, stake) => `${profit > 0 ? '+' : ''}${Math.round((profit / stake) * 100)}%`
 /** Money won and lost, for the average win and average loss. */
@@ -262,8 +255,8 @@ export class Autopilot {
     const saved = Object.entries(this.store.kv('autopilot_config', {}) || {}).filter(([k]) => k in DEFAULTS)   // skip settings of older versions
     return { ...DEFAULTS, ...Object.fromEntries(saved) }
   }
-  /** The next round's amounts at the current balance, inside what is left of today's loss limit. */
-  sizing() { return accountPlan(this.config(), this.client, this.risk) }
+  /** The next round's amounts. */
+  sizing() { return accountPlan(this.config(), this.client) }
   configure(changes) {
     if (this.running) throw Object.assign(new Error('stop Autopilot before changing its settings'), { status: 400 })
     const cfg = checkConfig({ ...this.config(), ...changes })
@@ -291,7 +284,7 @@ export class Autopilot {
 
   start() {
     if (this.running) return
-    if (this.busy?.()) throw Object.assign(new Error('stop the Digit Analyser bot first: one bot at a time'), { status: 400 })
+    if (this.busy?.()) throw Object.assign(new Error('stop the other bot first: one bot at a time'), { status: 400 })
     checkConfig(this.config())
     const [ok, why] = this.exe.tradingPermission()
     if (!ok) throw Object.assign(new Error(why), { status: 400 })
@@ -312,11 +305,10 @@ export class Autopilot {
     this.say(`Autopilot ${reason}. Session result ${this.session.pnl.toFixed(2)} over ${this.session.trades} trades.`, true)
   }
 
-  /** Size a new round from the balance as it is now. */
   newRound(p = this.sizing()) {
     const s = this.session
     s.round = { n: s.rounds.length + 1, plan: p, pnl: 0, trades: 0, step: 0 }
-    this.say(`Round ${s.round.n}: first stake ${p.base.toFixed(2)}, take profit ${p.take_profit.toFixed(2)}, stop loss ${p.stop_loss.toFixed(2)}`, true)
+    this.say(`Round ${s.round.n}: first stake ${p.base.toFixed(2)}, take profit ${p.take_profit == null ? 'none' : p.take_profit.toFixed(2)}, stop loss ${p.stop_loss.toFixed(2)}`, true)
   }
 
   /** Take profit or stop loss: close the round. The loop then rescans every market and starts the next one. */
@@ -488,28 +480,18 @@ export class Autopilot {
   roundOver() {
     const r = this.session.round
     if (!r) return null
-    if (r.pnl >= r.plan.take_profit) return 'tp'
+    if (r.plan.take_profit != null && r.pnl >= r.plan.take_profit) return 'tp'
     return r.plan.stop_loss + r.pnl < r.plan.base ? 'sl' : null   // less than one stake left
-  }
-  done() {
-    const s = this.session, c = this.config()
-    if (s.trades >= c.max_trades) return `finished ${c.max_trades} trades`
-    if (now() - s.started >= c.max_minutes * 60) return `finished its ${c.max_minutes} minutes`
-    return null
   }
 
   async loop(id) {
     const live = () => this.running && this.runId === id
     let next = 0, picks = []
     while (live()) {
-      const end = this.done()
-      if (end) return this.stop(end)
       if (this.store.kv('global_stop')) return this.stop('stopped by the emergency stop')
       if (!this.client.health.authorized) { this.say('Waiting for the Deriv connection'); await sleep(2000); continue }
       const over = this.roundOver()
       if (over) { this.endRound(over); next = 0; continue }
-      const sus = this.risk.suspension()
-      if (sus && sus.kind !== 'streak') return this.stop(`stopped by the risk manager: ${sus.reason}`)
       if (!this.session.round) {
         const p = this.sizing()
         if (!p) { await sleep(1000); continue }
@@ -523,7 +505,7 @@ export class Autopilot {
         picks = this.picks()
         await this.watch(picks)
       }
-      if (!picks.length) { this.say(`${this.evidence() === 'proven' ? 'No proven edge' : 'Nothing tradable'} in ${this.board.tested} setups on ${this.board.markets} markets, so no trade. Next scan at ${new Date(next * 1000).toLocaleTimeString()}.`); await sleep(2000); continue }
+      if (!picks.length) { this.say(`${this.evidence() === 'proven' ? 'Nothing passed the test' : 'Nothing tradable'} in ${this.board.tested} setups on ${this.board.markets} markets, so no trade. Next scan at ${new Date(next * 1000).toLocaleTimeString()}.`); await sleep(2000); continue }
       if (!this.session.round) { const p = this.sizing(); if (!p || p.problem) continue; this.newRound(p) }
       const x = this.entry(picks)
       if (!x) { this.say(`Watching ${this.watching.size} market feeds for the best entry`); await sleep(100); continue }

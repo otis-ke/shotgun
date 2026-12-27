@@ -1,4 +1,4 @@
-// Regression tests for the risk limits and validation gates (no server needed).
+// Stake, stop loss and validation gates (no server needed).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BotManager, Configs, DEFAULT_BOTS, wholeCandles } from '../src/engine/bots.js'
@@ -11,27 +11,32 @@ const setup = (loginid = 'DEMO1') => { const store = new Store(`t${++n}`); retur
 const now = () => Date.now() / 1000
 const trade = (store, status, ts, loginid = 'DEMO1', profit = -1) =>
   store.insert('trades', { contract_id: String(++n), symbol: 'R_50', status, profit, stake: 1, sell_time: ts, loginid })
-const check = (risk, loginid = 'DEMO1') => risk.check({ balance: 1000, symbol: 'R_100', loginid })
-const later = (hours, fn) => { const real = Date.now, t = real() + hours * 3600e3; Date.now = () => t; try { return fn() } finally { Date.now = real } }
+const check = (risk, loginid = 'DEMO1', x = {}) => risk.check({ balance: 1000, loginid, ...x })
 
-test('a losing streak pauses trading, then trading resumes after the cooldown', () => {
+test('losing streaks, many trades and big stakes are allowed until the stop loss', () => {
   const { store, risk } = setup()
-  for (let i = 0; i < 3; i++) trade(store, 'lost', now() - 10 + i)
-  assert.equal(check(risk).approved, false)
-  later(0.5, () => assert.equal(check(risk).approved, false))
-  later(2, () => {
-    assert.equal(check(risk).approved, true)
-    for (let i = 0; i < 3; i++) trade(store, 'lost', now() + i / 10)   // a new streak pauses it again
-    assert.equal(check(risk).approved, false)
-  })
+  for (let i = 0; i < 19; i++) trade(store, 'lost', now() - 10 + i / 10)
+  assert.equal(check(risk).approved, true)                                       // exactly one stake of the stop loss is left
+  trade(store, 'lost', now() - 1)
+  assert.match(check(risk).reasons[0], /stop loss of 20/)
+  assert.equal(check(risk, 'DEMO1', { own: true, stake: 1000 }).approved, true)   // by hand, or a bot with its own stop loss: only the balance limits it
+  risk.resume(); assert.equal(check(risk).approved, true)
 })
 
-test('resuming by hand also starts a new streak', () => {
+test('open bot trades count against the stop loss; trades by hand and other bots do not', () => {
   const { store, risk } = setup()
-  for (let i = 0; i < 3; i++) trade(store, 'lost', now() - 10 + i)
-  assert.equal(check(risk).approved, false)
-  risk.resume()
+  for (const bot_id of ['manual', 'autopilot', 'digits', 'risefall']) store.insert('trades', { contract_id: bot_id, bot_id, status: 'lost', profit: -500, stake: 500, sell_time: now(), loginid: 'DEMO1' })
   assert.equal(check(risk).approved, true)
+  risk.reserve('x', 'R_10', 19.5, 'trend'); assert.equal(check(risk).approved, false)
+  risk.release('x'); assert.equal(check(risk).approved, true)
+})
+
+test('impossible stakes are refused, and settings of older versions are ignored', () => {
+  const { store, risk } = setup()
+  assert.match(check(risk, 'DEMO1', { stake: 1001, own: true }).reasons[0], /balance/); assert.match(check(risk, 'DEMO1', { stake: 0.1, own: true }).reasons[0], /minimum/)
+  assert.equal(check(risk, 'DEMO1', { stake: NaN, own: true }).approved, false); assert.equal(check(risk, 'DEMO1', { balance: null }).approved, false)
+  store.setKv('risk_config', { max_stake: 1, max_trades_per_hour: 1, stake: 2 })
+  assert.deepEqual(risk.config(), { stake: 2, stop_loss: 20 })
 })
 
 test('demo losses do not block the real account, and real losses still do', () => {
@@ -67,10 +72,11 @@ test('a real account only trades a version that passed validation', async () => 
   assert.equal(await run(true, false), 1)
 })
 
-test('risk limits cannot be blanked or made negative', () => {
+test('stake and stop loss cannot be blanked or made impossible', () => {
   const { risk } = setup()
-  for (const bad of [{ max_open_trades: null }, { max_stake: -1 }, { max_daily_loss_pct: NaN }, { cooldown_minutes: 0 }]) assert.throws(() => risk.updateConfig(bad), /must be/)
-  risk.updateConfig({ fixed_stake: null, daily_profit_target_pct: null, min_balance: 0 })
+  for (const bad of [{ stake: null }, { stake: 0 }, { stop_loss: -1 }, { stop_loss: NaN }]) assert.throws(() => risk.updateConfig(bad), /must be/)
+  assert.throws(() => risk.updateConfig({ stake: 50 }), /at least one stake/); assert.throws(() => risk.updateConfig({ max_stake: 5 }), /unknown/)
+  assert.deepEqual(risk.updateConfig({ stake: 50, stop_loss: 5000 }), { stake: 50, stop_loss: 5000 })
 })
 
 test('a failed restore keeps the existing data', () => {

@@ -3,7 +3,7 @@
 // and a buy whose connection drops becomes UNKNOWN and blocks new orders until reconciled
 // against Deriv's own records (portfolio + profit table). Reconciliation never re-sends anything.
 import { ConnectionLost, DerivError, NotConnected, Timeout } from './deriv.js'
-import { forAccount, ROUND_BOTS } from './risk.js'
+import { forAccount, OWN_STOP } from './risk.js'
 
 const FAMILIES = {
   rise_fall: { UP: 'CALL', DOWN: 'PUT' }, higher_lower: { UP: 'CALL', DOWN: 'PUT', barrier: true },
@@ -102,7 +102,7 @@ export class ExecutionEngine {
     return `duration ${dur} not allowed for ${type} on ${symbol}`
   }
 
-  /** One purchase at a time -> no race on risk limits. */
+  /** One purchase at a time -> no race on the balance or stop loss. */
   execute(req) {
     const run = this.lock.then(() => this.executeInner(req))
     this.lock = run.catch(() => {})
@@ -117,7 +117,7 @@ export class ExecutionEngine {
     if (req.signal_id != null && this.store.where('orders', (o) => o.signal_id === req.signal_id).length) return res(false, 'DUPLICATE', 'signal already has an order')
     let bal = this.client.account.balance
     try { bal = (await this.client.balance()).balance; this.client.account.balance = bal } catch { /* use cached */ }
-    const rd = this.risk.check({ balance: bal, symbol: req.symbol, loginid: this.client.health.loginid, botMaxStake: req.max_stake, stake: req.stake ?? null, rounds: !!req.manual || ROUND_BOTS.includes(req.bot_id) })   // your own trades have no losing-streak cooldown either
+    const rd = this.risk.check({ balance: bal, loginid: this.client.health.loginid, stake: req.stake ?? null, own: !!req.manual || OWN_STOP.includes(req.bot_id) })
     if (!rd.approved) return res(false, 'RISK_REJECTED', rd.reasons.join('; '), { details: rd })
     const spec = { family: 'rise_fall', ...req.contract }
     let payload
@@ -210,7 +210,7 @@ export class ExecutionEngine {
     this.store.audit('execution', `SETTLED ${cid} ${status} profit=${profit}`, { bot_id: row.bot_id })
     this.bus.publish('trade_closed', { contract_id: cid, status, profit, bot_id: row.bot_id })
     this.memory.refresh()
-    try { const b = await this.client.balance(); this.client.account.balance = b.balance; this.risk.recordBalance(b.balance, this.client.health.loginid) } catch { /* ignore */ }
+    try { const b = await this.client.balance(); this.client.account.balance = b.balance } catch { /* ignore */ }
   }
 
   async pollOpen() {

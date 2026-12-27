@@ -4,11 +4,12 @@ import { useLive } from '../App'
 import { Card, pnlCls, SourceNote, useApi } from '../components'
 import { LiveChart } from '../dashboard/Dashboard'
 import { TYPE_INFO } from '../engine/catalogue.js'
+import RiseFallBot from './RiseFallBot'
 
 const nameOf = (type) => TYPE_INFO[type]?.label.replace('Buy accumulator', 'Accumulator') || type
 const UNIT = { t: 'ticks', s: 'seconds', m: 'minutes', h: 'hours', d: 'days' }
 const FAMILIES = [['Up and down', ['rise_fall', 'rise_fall_equal', 'higher_lower', 'touch', 'reset', 'runs', 'asian', 'ticks']], ['Digits', ['even_odd', 'over_under', 'match_differ']], ['Ranges', ['ends', 'stays']], ['Growth', ['accumulator', 'multiplier', 'turbo', 'vanilla']]]
-const START = { symbol: '1HZ25V', group: 'rise_fall', stake: '1', duration: 5, duration_unit: 't', barrier: '', barrier2: '', digit: 5, tick: 1, strike: '', growth: 0.03, multiplier: '', per_point: '', take_profit: '', stop_loss: '' }
+const START = { symbol: 'R_100', group: 'rise_fall', stake: '1', duration: 5, duration_unit: 't', barrier: '', barrier2: '', digit: 5, tick: 1, strike: '', growth: 0.03, multiplier: '', per_point: '', take_profit: '', stop_loss: '' }
 const signed = (v) => (v == null ? '' : String(v))
 
 /** Fields that fit the chosen contract on the chosen market. */
@@ -107,13 +108,14 @@ export default function Trade() {
 
   return (
     <>
-      <div className="row between"><h1>Trade <span className="muted">by hand</span></h1><SourceNote /></div>
+      <div className="row between"><h1>Trade</h1><SourceNote /></div>
       <div className="grid trade-grid">
         <div className="col">
           <Card title="Market" right={<span className="tickprice">{q0?.spot ?? tick?.close ?? '…'}</span>}>
             <select className="wide" aria-label="Market" value={f.symbol} onChange={set('symbol')}>{!symbols && <option>{f.symbol}</option>}{Object.entries(markets).map(([k, l]) => <optgroup key={k} label={k}>{l.map((s) => <option key={s.symbol} value={s.symbol} disabled={!s.open}>{s.name}{s.open ? '' : ' (closed now)'}</option>)}</optgroup>)}</select>
             <div style={{ marginTop: 10 }}><LiveChart symbol={f.symbol} gran={60} tick={tick} height={300} levels={levels} /></div>
           </Card>
+          <RiseFallBot symbol={f.symbol} onMarket={(symbol) => setF((p) => ({ ...p, symbol }))} cur={cur} />
           <Positions rows={(open || []).filter((t) => !t.loginid || t.loginid === h.loginid)} live={live} cur={cur} reload={reload} />
           <Card title="Your recent manual trades">
             {!closed.length ? <div className="empty">Nothing yet.</div> : <div className="scroll"><table><thead><tr><th>Trade</th><th>Market</th><th className="num">Stake</th><th className="num">Profit</th><th className="num">Margin</th></tr></thead>
@@ -153,7 +155,7 @@ export default function Trade() {
               {q0?.text && <p className="mini">Deriv&apos;s terms: {q0.text}</p>}
             </>}
             {msg && <div className={`alert ${msg.bad ? 'err' : 'info'}`} role="status">{msg.text}</div>}
-            <div className="mini">Payouts are Deriv&apos;s live quotes, refreshed every 3 seconds. Your limits in Settings apply to every trade.</div></>}
+            <div className="mini">Payouts are Deriv&apos;s live quotes, refreshed every 3 seconds.</div></>}
         </Card>
       </div>
     </>

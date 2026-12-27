@@ -187,6 +187,33 @@ Script: `docs/research/high-payout-backtest.mjs`.
 - Data check: price and last-1,000-digit shares on screen were identical to a separate Deriv request, 5 of 5 times. Every price, quote and candle comes from `api.derivws.com`; "Live from Deriv" shows the age of the newest one.
 - Tested with practice money. Buying and closing on a signed-in Deriv demo account is not tested yet.
 
+## Stake and stop loss only (27 Dec 2026)
+
+This replaces every older statement about limits above. At the owner's request, the only money settings are **stake** and **stop loss**, in the account's currency.
+
+- Removed: maximum stake, trades per hour, open trades, exposure, daily loss, drawdown, losing-streak cooldown, daily profit target, trade and time limits, and the unvalidated/unproven tags. Take profit is optional.
+- Autopilot, the Digit Analyser bot and the Rise/Fall bot each ask for their own. With "start the next round" on, the stop loss counts per round and total losses are unlimited; off, it ends the run.
+- Bot Center bots share one stake and one stop loss per UTC day (Settings). Trades by hand have neither.
+- Still refused: stake below 0.35 or above the balance, a second order while one is unresolved, anything after Emergency Stop.
+- Real accounts, unchanged: Autopilot trades only setups that pass the test on newer data, Bot Center bots only validated versions, the Digit Analyser and Rise/Fall bots refuse.
+
+## Rise/Fall bot on the Trade page
+
+`engine/risefall.js`, `trade/RiseFallBot.jsx`. Four readers (trend, momentum, reversal, RSI) on the live ticks; Auto re-tests them on the last 2,000 ticks and uses the best one with a signal.
+
+Payout per win, stake 1: +88% on most volatility indices, +90% on Volatility 10 (1s) and 100 (1s), +92% on Volatility 100 (ticks). Even/Odd pays about +96%, so Rise/Fall has the bigger Deriv cut.
+
+Auto on about 43,000 ticks of each of 13 volatility indices:
+
+| Trade length | Win rate | Per 100 bet | Volatility 100 only |
+|---|---|---|---|
+| 1 tick | 49.6% | -6.6 | -11.1 |
+| 3 ticks | 49.6% | -6.5 | -5.3 |
+| 5 ticks | 49.9% | -5.8 | -2.1 (3,930 trades, so ±3) |
+| 10 ticks | 49.4% | -6.8 | -2.9 |
+
+No reader beat 50.3% at any length; 52.1% to 53.2% is needed. Script: `docs/research/rise-fall-backtest.mjs`.
+
 ## Earning from other users
 
 Deriv's API terms allow customers to use the app. Deriv documents an app markup of up to 3% of the payout and partner commission (repository variable `DERIV_AFFILIATE_TOKEN` adds the partner token to "Create a Deriv account"). It documents no share of users' profits. Its terms limit caching of its data to 24 hours, and its partner guide forbids promising income or profit.

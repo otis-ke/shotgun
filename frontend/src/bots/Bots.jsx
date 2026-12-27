@@ -32,7 +32,6 @@ function BotCard({ b, reload, onOpen }) {
       <div className="row between">
         <h3>{b.name}</h3>
         <span className="row" style={{ gap: 4 }}>
-          {b.validated ? <Badge v="validated" cls="up" /> : <Badge v="unvalidated" cls="pending" />}
           <Badge v={b.running ? 'running' : 'stopped'} cls={b.running ? 'running' : ''} />
         </span>
       </div>
@@ -83,14 +82,14 @@ function BotModal({ id, onClose }) {
 function SettingsTab({ b, reload }) {
   const [f, setF] = useState({
     symbols: b.symbols.join(', '), min_confidence: b.min_confidence, auto_execute: !!b.auto_execute,
-    max_stake: b.max_stake ?? '', payout_assumption: b.payout_assumption,
+    payout_assumption: b.payout_assumption,
   })
   const [msg, setMsg] = useState(null)
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
   const save = async () => {
     const body = {
       symbols: f.symbols.split(',').map((s) => s.trim()).filter(Boolean), min_confidence: +f.min_confidence,
-      auto_execute: f.auto_execute, max_stake: f.max_stake === '' ? null : +f.max_stake, payout_assumption: +f.payout_assumption,
+      auto_execute: f.auto_execute, payout_assumption: +f.payout_assumption,
     }
     await api(`/bots/${b.id}`, { method: 'PATCH', body }); setMsg('Saved as a new version.'); reload()
   }
@@ -99,7 +98,6 @@ function SettingsTab({ b, reload }) {
       <div className="form">
         <label className="f">Markets (comma separated)<input value={f.symbols} onChange={set('symbols')} /></label>
         <label className="f">Min confidence (0-100)<input type="number" value={f.min_confidence} onChange={set('min_confidence')} /></label>
-        <label className="f">Max stake per trade<input type="number" step="0.01" placeholder="global limit" value={f.max_stake} onChange={set('max_stake')} /></label>
         <label className="f">Payout ratio assumed<input type="number" step="0.01" value={f.payout_assumption} onChange={set('payout_assumption')} /></label>
         <label className="f row" style={{ flexDirection: 'row', gap: 6 }}><input type="checkbox" checked={f.auto_execute} onChange={set('auto_execute')} />Auto-execute in semi-auto mode</label>
       </div>

@@ -13,7 +13,7 @@ export default function Signals() {
     <>
       <div className="row between"><h1>Signals & Approvals</h1>
         <select value={filter} onChange={(e) => setFilter(e.target.value)}>{[['pending', 'Awaiting approval'], ['', 'All'], ['executed', 'Executed'], ['rejected', 'Rejected'], ['expired', 'Expired']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
-      {(mode === 'manual' || mode === 'semi') && <div className="alert info">{mode === 'manual' ? 'Manual mode: every trade needs your approval.' : 'Semi-auto: bots with auto-execute enabled trade on their own; the rest wait here.'} Approval is still checked against all risk limits, and setups older than one candle expire.</div>}
+      {(mode === 'manual' || mode === 'semi') && <div className="alert info">{mode === 'manual' ? 'Manual mode: every trade needs your approval.' : 'Semi-auto: bots with auto-execute enabled trade on their own; the rest wait here.'} Approved trades still respect your stop loss, and setups older than one candle expire.</div>}
       <Card>
         <div className="scroll" style={{ maxHeight: 700 }}><table><thead><tr><th>Time</th><th>Bot</th><th>Market</th><th>Side</th><th>Contract</th><th className="num">Conf.</th><th className="num">p(win)</th><th className="num">EV/stake</th><th>Regime</th><th>Why</th><th>Status</th><th /></tr></thead>
           <tbody>{(sigs || []).map((s) => (

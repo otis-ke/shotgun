@@ -206,3 +206,6 @@ pre { white-space: pre-wrap; word-break: break-word; font: 12px var(--mono); mar
 @media (max-width: 1000px) { .features { grid-template-columns: repeat(2, minmax(0, 1fr)); } } @media (max-width: 900px) { .show .hero-chart { transform: none; } }
 @media (max-width: 900px) { .landing main { grid-template-columns: 1fr; padding-top: 8px; } .landing footer { flex-direction: column; } .hero-chart { min-height: 260px; } .hero-chart svg { height: 160px; } }
 @media (prefers-reduced-motion: reduce) { .landing *, .logo * { animation: none !important; transition: none !important; } }
+.trade-grid .col > .rfbot { order: 0; } .strat { margin: 12px 0 6px; } .strat button { padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line-2); background: none; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.strat button[aria-checked=true] { background: rgba(76,156,255,.18); border-color: #4c9cff; } .strat button:disabled { cursor: default; opacity: .7; }
+.link { background: none; border: 0; padding: 0; font: inherit; color: #4c9cff; text-decoration: underline; cursor: pointer; }

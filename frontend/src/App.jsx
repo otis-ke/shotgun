@@ -126,7 +126,6 @@ export default function App() {
             }}>Log in with Deriv</button>}
             {status?.autopilot && <span className="badge running">AUTOPILOT ON</span>}
             {status?.digit_bot && <span className="badge running">DIGIT BOT ON</span>}
-            {status?.suspension && <span className="badge down">SUSPENDED: {status.suspension.reason}</span>}
             {status?.unresolved_orders > 0 && <span className="badge pending">{status.unresolved_orders} order(s) reconciling</span>}
             {h?.authorized && !h?.is_virtual && <span className="badge down">REAL MONEY</span>}
             {minsLeft !== null && minsLeft <= 15 && <span className="badge pending" title="Deriv logins expire. Bots pause until you are signed in again.">Deriv login ends in {minsLeft} min</span>}
